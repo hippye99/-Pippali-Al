@@ -393,6 +393,8 @@ export function db() {
         ["updated_at", "INTEGER NOT NULL DEFAULT 0"],
         ["checked_at", "INTEGER"],
         ["check_status", "TEXT NOT NULL DEFAULT ''"],
+        ["input_price_cents", "INTEGER NOT NULL DEFAULT 0"],
+        ["output_price_cents", "INTEGER NOT NULL DEFAULT 0"],
       ]) {
         if (!connectionColumns.some((column) => column.name === name)) {
           connection.exec("ALTER TABLE connections ADD COLUMN " + name + " " + definition);
