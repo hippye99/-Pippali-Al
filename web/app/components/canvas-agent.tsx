@@ -23,7 +23,7 @@ export type AgentTools={
 };
 export type AgentHandle={send:(text:string)=>void};
 
-type ApiMessage={role:'system'|'user'|'assistant'|'tool';content:string|null;tool_calls?:{id:string;type:'function';function:{name:string;arguments:string}}[];tool_call_id?:string};
+type ApiMessage={role:'system'|'user'|'assistant'|'tool';content:string|null;reasoning_content?:string;tool_calls?:{id:string;type:'function';function:{name:string;arguments:string}}[];tool_call_id?:string};
 type Entry={id:number;kind:'user'|'assistant'|'step'|'error';text:string;card?:string};
 type Pending={id:string;label:string;price:string;resolve:(ok:boolean)=>void};
 
@@ -94,7 +94,8 @@ export function CanvasAgent({open,models,tools,disabled,onClose,onBusy,handle}:{
     if(!response.ok)throw Error(value.error||'Agent 请求失败');
     if(value.cents!=null)setCost(old=>(old||0)+value.cents);
     const message=value.message as ApiMessage;history.current=[...history.current,message];
-    if(message.content?.trim())push({kind:'assistant',text:message.content.trim()});
+    // Show the answer only; thinking stays in the history the model gets back.
+    const shown=message.content?.replace(/<think>[\s\S]*?(<\/think>|$)/g,'').trim();if(shown)push({kind:'assistant',text:shown});
     if(!message.tool_calls?.length)break;
     for(const call of message.tool_calls){let args:Record<string,unknown>={},result:AgentToolResult;
      try{args=JSON.parse(call.function.arguments||'{}');result=await exec(call.function.name,args);}catch{result={error:'工具参数不是有效的 JSON'};}

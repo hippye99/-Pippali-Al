@@ -37,7 +37,7 @@ test('AI script creation, approval, project versions and accounting', { timeout:
     if (mode === 'redirect') { response.writeHead(307, { Location: '/leak' }).end(); return; }
     if (mode === 'auth') { response.writeHead(401).end(JSON.stringify({ error: token })); return; }
     if (mode === 'bad-json') { response.end('unparsed provider error: ' + token); return; }
-    if (body.tools) { response.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '先看看画板。' + (mode === 'echo-secret' ? token : ''), tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'canvas_read', arguments: '{}' } }] } }], usage: { prompt_tokens: 2000, completion_tokens: 100 } })); return; }
+    if (body.tools) { response.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '<think>先读画板</think>先看看画板。' + (mode === 'echo-secret' ? token : ''), reasoning_content: '用户要做短片，先读画板。' + (mode === 'echo-secret' ? token : ''), tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'canvas_read', arguments: '{}' } }] } }], usage: { prompt_tokens: 2000, completion_tokens: 100 } })); return; }
     response.end(JSON.stringify(completion(body)));
   });
   await new Promise((done) => upstream.listen(0, '127.0.0.1', done));
@@ -207,9 +207,12 @@ test('AI script creation, approval, project versions and accounting', { timeout:
     assert.equal(calls.length, before + 1); assert.equal(calls.at(-1).body.tool_choice, 'auto'); assert.equal(calls.at(-1).body.tools[0].function.name, 'canvas_read');
     const followUp = await request('/api/agent', 'POST', { connection_id: service.id, tools, messages: [{ role: 'user', content: '做个短片' }, turn.body.message, { role: 'tool', tool_call_id: 'call_1', content: '{"cards":[]}' }] });
     assert.equal(followUp.status, 200, JSON.stringify(followUp.body));
+    assert.equal(turn.body.message.reasoning_content, '用户要做短片，先读画板。');
+    assert.equal(calls.at(-1).body.messages[1].reasoning_content, '用户要做短片，先读画板。', 'thinking goes back to the model');
+    assert.equal((await request('/api/agent', 'POST', { connection_id: service.id, tools, messages: [{ role: 'user', content: 'x', reasoning_content: 'y' }] })).status, 400);
     mode = 'echo-secret';
     const echoed = await request('/api/agent', 'POST', { connection_id: service.id, tools, messages: [{ role: 'user', content: 'x' }] });
-    assert.equal(echoed.status, 200); privateResponse(echoed.body); assert.match(echoed.body.message.content, /密钥已隐藏/);
+    assert.equal(echoed.status, 200); privateResponse(echoed.body); assert.match(echoed.body.message.content, /密钥已隐藏/); assert.match(echoed.body.message.reasoning_content, /密钥已隐藏/);
     mode = 'ok';
     assert.equal((await request('/api/agent', 'POST', { connection_id: service.id, tools, messages: [] })).status, 400);
     assert.equal((await request('/api/agent', 'POST', { connection_id: service.id, tools: [{ type: 'function', function: { name: 'Bad Name', description: '', parameters: {} } }], messages: [{ role: 'user', content: 'x' }] })).status, 400);

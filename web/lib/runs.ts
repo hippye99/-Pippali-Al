@@ -382,6 +382,8 @@ export function db() {
         connection.exec("ALTER TABLE canvases ADD COLUMN draft_base_version_id TEXT");
         connection.exec("ALTER TABLE canvases ADD COLUMN draft_updated_at INTEGER");
       }
+      // Deleting a board only hides it (deleted_at), so it can be undone and nothing it produced is touched.
+      if (!canvasColumns.some((column) => column.name === "deleted_at")) connection.exec("ALTER TABLE canvases ADD COLUMN deleted_at INTEGER");
       const creativeColumns = connection.prepare("PRAGMA table_info(script_jobs)").all();
       if (!creativeColumns.some((column) => column.name === "kind")) connection.exec("ALTER TABLE script_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'script'");
       if (!creativeColumns.some((column) => column.name === "origin")) connection.exec("ALTER TABLE script_jobs ADD COLUMN origin TEXT NOT NULL DEFAULT 'generated'");

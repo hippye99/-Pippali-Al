@@ -8,7 +8,9 @@ const roles = new Set(["system", "user", "assistant", "tool"]);
 const toolName = /^[a-z][a-z0-9_]{0,39}$/;
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
-type Message = { role: string; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string };
+// reasoning_content: thinking models (MiniMax, DeepSeek R-series…) return it and some require it back on the next turn.
+type Message = { role: string; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string };
+const MAX_REASONING = 40000;
 
 function toolCalls(value: unknown): ToolCall[] | undefined {
   if (value == null) return undefined;
@@ -26,7 +28,8 @@ function messages(value: unknown): Message[] {
   return value.map((item) => {
     if (!item || !roles.has(item.role) || !(item.content === null || typeof item.content === "string") || (item.content?.length ?? 0) > 40000) throw new RequestError("对话记录无效");
     if (item.role === "tool" && (typeof item.tool_call_id !== "string" || item.tool_call_id.length > 100)) throw new RequestError("对话记录无效");
-    return { role: item.role, content: item.content, ...(item.role === "assistant" && item.tool_calls ? { tool_calls: toolCalls(item.tool_calls) } : {}), ...(item.role === "tool" ? { tool_call_id: item.tool_call_id } : {}) };
+    if (item.reasoning_content != null && (item.role !== "assistant" || typeof item.reasoning_content !== "string" || item.reasoning_content.length > MAX_REASONING)) throw new RequestError("对话记录无效");
+    return { role: item.role, content: item.content, ...(item.role === "assistant" && item.reasoning_content ? { reasoning_content: item.reasoning_content } : {}), ...(item.role === "assistant" && item.tool_calls ? { tool_calls: toolCalls(item.tool_calls) } : {}), ...(item.role === "tool" ? { tool_call_id: item.tool_call_id } : {}) };
   });
 }
 
@@ -85,6 +88,7 @@ export async function agentTurn(body: Record<string, unknown>) {
   const completion = Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens >= 0 ? usage.completion_tokens : null;
   const priced = service.input_price_cents > 0 || service.output_price_cents > 0;
   const cents = priced && prompt != null && completion != null ? (prompt * service.input_price_cents + completion * service.output_price_cents) / 1_000_000 : null;
-  return { message: { role: "assistant", content: message.content == null ? null : clean(message.content), ...(calls ? { tool_calls: calls.map((call) => ({ ...call, function: { ...call.function, arguments: clean(call.function.arguments) } })) } : {}) },
+  const reasoning = typeof message.reasoning_content === "string" && message.reasoning_content ? clean(message.reasoning_content).slice(0, MAX_REASONING) : undefined;
+  return { message: { role: "assistant", content: message.content == null ? null : clean(message.content), ...(reasoning ? { reasoning_content: reasoning } : {}), ...(calls ? { tool_calls: calls.map((call) => ({ ...call, function: { ...call.function, arguments: clean(call.function.arguments) } })) } : {}) },
     finish_reason: typeof choice.finish_reason === "string" ? choice.finish_reason : null, cents };
 }

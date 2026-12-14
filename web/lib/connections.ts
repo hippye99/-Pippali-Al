@@ -194,19 +194,36 @@ export async function checkConnection(id: string) {
       headers: token ? { Authorization: "Bearer " + token } : {},
       signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store",
     });
-    const info = await readServiceJson(response);
     if (service.kind === "api_key") {
-      if (!info || !Array.isArray(info.data) || info.data.length > 2000 || info.data.some((entry: unknown) =>
-        !entry || typeof entry !== "object" || !("id" in entry) || typeof entry.id !== "string" || !entry.id || entry.id.length > 160)) {
-        throw new RequestError("模型列表格式不兼容，请确认服务支持 OpenAI 兼容接口", 502);
+      // Some providers (e.g. MiniMax) have no model list, or leave models out of it. In that case a one-line
+      // chat request is the test: it proves the address, the key and the model ID together.
+      const listed = response.ok ? await readServiceJson(response).catch(() => null) : (await response.body?.cancel(), null);
+      if ([401, 403].includes(response.status)) throw new RequestError("认证失败，请检查密钥和访问权限", 502);
+      if (response.status === 429) throw new RequestError("服务请求受限，请稍后重试", 502);
+      const valid = listed && Array.isArray(listed.data) && listed.data.length <= 2000 && listed.data.every((entry: unknown) =>
+        !!entry && typeof entry === "object" && "id" in entry && typeof entry.id === "string" && !!entry.id && entry.id.length <= 160);
+      models = valid ? [...new Set<string>(listed.data.map((entry: { id: string }) => entry.id))].filter((model) => !token || !model.includes(token)) : [];
+      if (!models.includes(service.model)) {
+        const probe = await fetch(service.base_url + "/chat/completions", {
+          method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+          body: JSON.stringify({ model: service.model, messages: [{ role: "user", content: "ping" }], max_tokens: 16, stream: false }),
+          signal: AbortSignal.timeout(20000), redirect: "error", cache: "no-store",
+        });
+        // Both endpoints missing means a wrong address, not a wrong model: let readServiceJson say so.
+        if (!probe.ok && [400, 404, 422].includes(probe.status) && !(probe.status === 404 && response.status === 404)) {
+          await probe.body?.cancel();
+          throw new RequestError(valid ? "服务已连通，但模型列表中没有配置的模型 ID，请编辑后重试" : "服务拒绝了这个模型 ID，请检查地址和模型名称", 422);
+        }
+        const answer = await readServiceJson(probe);
+        if (!answer || !Array.isArray(answer.choices)) throw new RequestError("服务响应格式不兼容，请确认支持 OpenAI 兼容接口", 502);
+        if (!models.includes(service.model)) models = [...models, service.model];
       }
-      models = [...new Set<string>(info.data.map((entry: { id: string }) => entry.id))]
-        .filter((model) => !token || !model.includes(token));
-      if (!models.includes(service.model)) throw new RequestError("服务已连通，但模型列表中没有配置的模型 ID，请编辑后重试", 422);
     } else if (service.kind === "ark_video") {
+      const info = await readServiceJson(response);
       if (!info || !Array.isArray(info.items)) throw new RequestError("视频任务列表格式不兼容，请确认使用火山方舟视频接口", 502);
-    } else if (!info || !Array.isArray(info.devices)) {
-      throw new RequestError("服务响应格式不兼容，请确认地址属于 ComfyUI", 502);
+    } else {
+      const info = await readServiceJson(response);
+      if (!info || !Array.isArray(info.devices)) throw new RequestError("服务响应格式不兼容，请确认地址属于 ComfyUI", 502);
     }
   } catch (error) {
     failure = error instanceof RequestError ? error : new RequestError("连接失败或超时，请检查地址、认证和网络", 502);
