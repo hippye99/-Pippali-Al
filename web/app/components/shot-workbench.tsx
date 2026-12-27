@@ -1,5 +1,7 @@
 "use client";
 
+import { pickService } from "../../lib/studio-defaults";
+import { useStudio } from "./studio-context";
 import {CanvasOriginNotice,canvasOriginPayload,canvasWorkbenchAddress} from "./canvas-origin";
 import {useEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from "react";
 import {CircleAlert,Film,LoaderCircle,Save,Sparkles} from "lucide-react";
@@ -33,7 +35,8 @@ export function Video({job,history=false,label}:{job:ShotJob;history?:boolean;la
 }
 
 export function ShotWorkbench(){
-  const [form,setForm]=useState<Form>(initial),[projects,setProjects]=useState<ProjectOption[]>([]),[services,setServices]=useState<ServiceConnection[]>([]);
+  const { defaults } = useStudio();
+  const [form, setForm] = useState<Form>(()=>({...initial,ratio:defaults.ratio,resolution:defaults.resolution})),[projects,setProjects]=useState<ProjectOption[]>([]),[services,setServices]=useState<ServiceConnection[]>([]);
   const [boards,setBoards]=useState<StoryboardJob[]>([]),[versions,setVersions]=useState<ScriptVersion[]>([]),[history,setHistory]=useState<ShotJob[]>([]);
   const [job,setJob]=useState<ShotJob|null>(null),[loading,setLoading]=useState(true),[sourceLoading,setSourceLoading]=useState(false),[busy,setBusy]=useState("");
   const [error,setError]=useState(""),[resourceError,setResourceError]=useState(""),[sourceError,setSourceError]=useState(""),[notice,setNotice]=useState("");
@@ -69,7 +72,7 @@ export function ShotWorkbench(){
       else{
         const source=query.get("board")?await scriptApi<BoardDetail>("/api/storyboards/"+query.get("board"),{signal:controller.signal}):null;
         if(query.get("version")&&!source?.versions.some(version=>version.id===query.get("version")))throw new Error("指定的分镜版本不存在，请重新选择。");
-        if(!controller.signal.aborted)setForm(old=>({...old,project_id:source?.storyboard.project_id||(available.projects.some(project=>project.id===query.get("project"))?query.get("project")!:available.projects[0]?.id||""),source_board_id:source?.storyboard.id||"",source_version_id:query.get("version")||source?.versions[0]?.id||"",shot_number:query.get("number")||"",connection_id:connections.connections.find(service=>service.enabled&&service.check_status==="ok")?.id||""}));
+        if(!controller.signal.aborted)setForm(old=>({...old,project_id:source?.storyboard.project_id||(available.projects.some(project=>project.id===query.get("project"))?query.get("project")!:available.projects[0]?.id||""),source_board_id:source?.storyboard.id||"",source_version_id:query.get("version")||source?.versions[0]?.id||"",shot_number:query.get("number")||"",connection_id:pickService(connections.connections, defaults.video_connection)}));
       }
       initialized.current=true;
     }).catch((failure:Error)=>{if(!controller.signal.aborted)setResourceError(failure.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();
@@ -134,7 +137,7 @@ export function ShotWorkbench(){
         <Choice id="shot-board" label="来源分镜" value={form.source_board_id} options={boards.map(board=>({value:board.id,label:board.title}))} onChange={value=>change("source_board_id",value)} disabled={working||loading}>{!loading&&!boards.length&&<a href={"/storyboards?project="+form.project_id}>先生成并保存一版分镜</a>}</Choice>
         <Choice id="shot-version" label="分镜版本" value={form.source_version_id} options={versions.map((version,index)=>({value:version.id,label:"版本 "+(versions.length-index)+" · "+new Date(version.created_at).toLocaleString("zh-CN")}))} onChange={value=>change("source_version_id",value)} disabled={working||loading||sourceLoading}/>
         <Choice id="shot-number" label="当前镜头" value={form.shot_number} options={sourceShots.map(shot=>({value:String(shot.number),label:"镜头 "+shot.number+" · "+shot.scene}))} onChange={value=>change("shot_number",value)} disabled={working||loading||sourceLoading}/>
-        <Choice id="shot-service" label="视频模型服务" value={form.connection_id} options={usable.map(service=>({value:service.id,label:service.name+" · "+service.model}))} onChange={value=>change("connection_id",value)} disabled={working||loading}><a href="/connections">{usable.length?"管理视频连接":"先添加并测试方舟视频服务"}</a>。首版使用火山方舟文生视频接口；所选模型须已开通并支持这些参数。</Choice>
+        <Choice id="shot-service" label="视频模型服务" value={form.connection_id} options={usable.map(service=>({value:service.id,label:service.name+" · "+service.model}))} onChange={value=>change("connection_id",value)} disabled={working||loading}><a href="/settings/models">{usable.length?"管理视频连接":"先添加并测试方舟视频服务"}</a>。首版使用火山方舟文生视频接口；所选模型须已开通并支持这些参数。</Choice>
         <div className="script-paired-fields"><Field><FieldLabel htmlFor="shot-duration">本次生成时长（秒）</FieldLabel><Input id="shot-duration" type="number" min={4} max={12} step={1} required value={form.duration_seconds} onChange={event=>change("duration_seconds",event.target.value)}/></Field><Choice id="shot-ratio" label="画幅" value={form.ratio} options={["16:9","9:16","1:1"].map(value=>({value,label:value}))} onChange={value=>change("ratio",value)} disabled={working||loading}/></div>
         <Choice id="shot-resolution" label="分辨率" value={form.resolution} options={["480p","720p"].map(value=>({value,label:value}))} onChange={value=>change("resolution",value)} disabled={working||loading}/>
         <Field><FieldLabel htmlFor="shot-price">每百万输出 token 单价（元）</FieldLabel><Input id="shot-price" required inputMode="decimal" value={form.price} onChange={event=>change("price",event.target.value)} placeholder="填写本模型和规格的单价"/><FieldDescription>按供应商对所选模型、分辨率与声音规格的计价填写，免费服务可明确填 0。</FieldDescription></Field>

@@ -1,8 +1,11 @@
 "use client";
 
+import { pickService } from "../../lib/studio-defaults";
+import { useStudio } from "./studio-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BookOpenText, CircleAlert, Download, FilePenLine, History, LoaderCircle, Plus, Save, Sparkles } from "lucide-react";
-import type { ServiceConnection } from "../../lib/connection-types";
+import { includedId, type ServiceConnection } from "../../lib/connection-types";
+import { UsesNote } from "./included-model";
 import type { ProjectOption } from "../../lib/project-types";
 import { scriptStateLabels, type ScriptJob, type ScriptVersion } from "../../lib/script-types";
 import { money } from "./billing";
@@ -35,7 +38,8 @@ function formFor(job: ScriptJob): Form {
 }
 
 export function ScriptWorkbench() {
-  const [form, setForm] = useState<Form>(initial);
+  const { defaults } = useStudio();
+  const [form, setForm] = useState<Form>(()=>({...initial,duration_seconds:String(defaults.script_seconds),style:defaults.script_style,audience:defaults.script_audience}));
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [connections, setConnections] = useState<ServiceConnection[]>([]);
   const [loading, setLoading] = useState(true);
@@ -64,6 +68,7 @@ export function ScriptWorkbench() {
   const dirtyQuote = quotedForm !== JSON.stringify(form);
   const working = !!busy || active?.state === "generating";
   const usable = connections.filter((connection) => connection.enabled && connection.check_status === "ok");
+  const uses = usable.find((service) => service.id === form.connection_id)?.uses, included = active?.connection_id === includedId;
 
   function accept(data: Detail, setInputs = false) {
     setActive(data.script); setVersions(data.versions);
@@ -79,7 +84,7 @@ export function ScriptWorkbench() {
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setResourceError("");
     Promise.all([
-      scriptApi<{ connections: ServiceConnection[] }>("/api/connections?kind=api_key", { signal: controller.signal }),
+      scriptApi<{ connections: ServiceConnection[] }>("/api/connections?use=text&kind=api_key", { signal: controller.signal }),
       scriptApi<{ projects: ProjectOption[] }>("/api/projects?choices=1&kind=video", { signal: controller.signal }),
     ]).then(async ([services, available]) => {
       if (controller.signal.aborted) return;
@@ -96,7 +101,7 @@ export function ScriptWorkbench() {
             if (chosen) { const saved = detail.versions.find((version) => version.id === chosen)!; setSelectedVersion(saved.id); setTitle(saved.title); setContent(saved.content); }
           }
         } else setForm((old) => ({ ...old, project_id: available.projects.some((project) => project.id === query.get("project")) ? query.get("project")! : available.projects[0]?.id || "",
-          connection_id: services.connections.find((service) => service.enabled && service.check_status === "ok")?.id || "" }));
+          connection_id: pickService(services.connections, defaults.text_connection) }));
         initialized.current = true;
       }
     }).catch((failure: Error) => { if (!controller.signal.aborted) setResourceError(failure.message); })
@@ -129,10 +134,10 @@ export function ScriptWorkbench() {
   async function quote(event: FormEvent) {
     event.preventDefault(); setBusy("quote"); setError(""); setNotice("");
     try {
-      if (![form.input_price, form.output_price].every((price) => /^\d+(\.\d{1,2})?$/.test(price))) throw new Error("请填写模型输入和输出单价，最多两位小数；免费本地模型可明确填 0。");
+      if (!uses && ![form.input_price, form.output_price].every((price) => /^\d+(\.\d{1,2})?$/.test(price))) throw new Error("请填写模型输入和输出单价，最多两位小数；免费本地模型可明确填 0。");
       const fingerprint = JSON.stringify(form);
       if (quoteRequest.current?.fingerprint !== fingerprint) quoteRequest.current = { fingerprint, key: key() };
-      const body = { ...form, input_price_cents: Math.round(Number(form.input_price) * 100), output_price_cents: Math.round(Number(form.output_price) * 100), duration_seconds: Number(form.duration_seconds), max_tokens: Number(form.max_tokens), request_key: quoteRequest.current!.key };
+      const body = { ...form, input_price_cents: uses ? 0 : Math.round(Number(form.input_price) * 100), output_price_cents: uses ? 0 : Math.round(Number(form.output_price) * 100), duration_seconds: Number(form.duration_seconds), max_tokens: Number(form.max_tokens), request_key: quoteRequest.current!.key };
       const data = await scriptApi<{ script: ScriptJob }>("/api/scripts", post(body));
       setQuotedForm(fingerprint); accept({ script: data.script, versions: [] }); address(data.script.id);
       quoteRequest.current = null; setRefresh((old) => old + 1);
@@ -150,7 +155,7 @@ export function ScriptWorkbench() {
     } catch (failure) {
       setError(failure instanceof TypeError ? "连接中断，请稍后刷新查看生成记录，不要重复提交。" : (failure as Error).message);
       try { accept(await scriptApi<Detail>("/api/scripts/" + active.id)); } catch {}
-    } finally { setBusy(""); setRefresh((old) => old + 1); }
+    } finally { setBusy(""); setRefresh((old) => old + 1); if (uses) scriptApi<{ connections: ServiceConnection[] }>("/api/connections?use=text&kind=api_key").then((data) => setConnections(data.connections)).catch(() => {}); }
   }
 
   async function save() {
@@ -194,15 +199,15 @@ export function ScriptWorkbench() {
         <Card className="script-brief"><CardHeader><p className="eyebrow">01 / 创作需求</p><CardTitle>这次想讲什么</CardTitle><CardDescription>先确定内容和模型，再确认本次生成费用。</CardDescription></CardHeader><CardContent>
           {loading ? <Skeleton className="h-96 w-full" /> : <form onSubmit={quote} id="script-brief-form" aria-label="剧本创作需求"><fieldset disabled={working}><FieldGroup>
             <Field><FieldLabel htmlFor="script-project">所属项目</FieldLabel><Select value={form.project_id} onValueChange={(value) => change("project_id", value)} disabled={working || !projects.length}><SelectTrigger id="script-project"><SelectValue placeholder="选择视频或综合项目" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{projects.map((project) => <SelectItem value={project.id} key={project.id}>{project.name}</SelectItem>)}</SelectGroup></SelectContent></Select>{!projects.length && <FieldDescription><a href="/projects">先创建一个视频或综合项目</a></FieldDescription>}</Field>
-            <Field><FieldLabel htmlFor="script-service">模型服务</FieldLabel><Select value={form.connection_id} onValueChange={(value) => change("connection_id", value)} disabled={working || !usable.length}><SelectTrigger id="script-service"><SelectValue placeholder="选择测试通过的服务" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{usable.map((service) => <SelectItem value={service.id} key={service.id}>{service.name} · {service.model}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription><a href="/connections">{usable.length ? "管理服务与模型" : "先添加并测试模型服务"}</a></FieldDescription></Field>
+            <Field><FieldLabel htmlFor="script-service">模型服务</FieldLabel><Select value={form.connection_id} onValueChange={(value) => change("connection_id", value)} disabled={working || !usable.length}><SelectTrigger id="script-service"><SelectValue placeholder="选择测试通过的服务" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{usable.map((service) => <SelectItem value={service.id} key={service.id}>{service.name} · {service.model}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription><a href="/settings/models">{usable.length ? "管理服务与模型" : "先添加并测试模型服务"}</a></FieldDescription></Field>
             <Field><FieldLabel htmlFor="script-topic">选题与内容要求</FieldLabel><Textarea id="script-topic" required maxLength={2000} rows={4} value={form.topic} onChange={(event) => change("topic", event.target.value)} placeholder="例如，一只胆小的小狗第一次独自取快递，结尾有一个温暖的反转。" /></Field>
             <FieldGroup className="script-paired-fields"><Field><FieldLabel htmlFor="script-duration">视频时长（秒）</FieldLabel><Input id="script-duration" type="number" required min={5} max={60} step={1} value={form.duration_seconds} onChange={(event) => change("duration_seconds", event.target.value)} /></Field><Field><FieldLabel htmlFor="script-audience">目标观众（可选）</FieldLabel><Input id="script-audience" maxLength={200} value={form.audience} onChange={(event) => change("audience", event.target.value)} placeholder="例如，亲子观众" /></Field></FieldGroup>
             <Field><FieldLabel htmlFor="script-style">表达风格</FieldLabel><Input id="script-style" required maxLength={200} value={form.style} onChange={(event) => change("style", event.target.value)} /></Field>
-            <FieldGroup className="script-price-fields"><Field><FieldLabel htmlFor="script-input-price">输入单价</FieldLabel><Input id="script-input-price" required inputMode="decimal" value={form.input_price} onChange={(event) => change("input_price", event.target.value)} placeholder="请填写供应商价格" /></Field><Field><FieldLabel htmlFor="script-output-price">输出单价</FieldLabel><Input id="script-output-price" required inputMode="decimal" value={form.output_price} onChange={(event) => change("output_price", event.target.value)} placeholder="请填写供应商价格" /></Field></FieldGroup>
-            <p className="script-field-note">单价单位：元 / 百万 token。请按供应商价格填写；免费本地模型可填 0。估算采用统一单价，优惠、缓存与其他收费以账单为准。</p>
+            {uses ? <UsesNote uses={uses} /> : <><FieldGroup className="script-price-fields"><Field><FieldLabel htmlFor="script-input-price">输入单价</FieldLabel><Input id="script-input-price" required inputMode="decimal" value={form.input_price} onChange={(event) => change("input_price", event.target.value)} placeholder="请填写供应商价格" /></Field><Field><FieldLabel htmlFor="script-output-price">输出单价</FieldLabel><Input id="script-output-price" required inputMode="decimal" value={form.output_price} onChange={(event) => change("output_price", event.target.value)} placeholder="请填写供应商价格" /></Field></FieldGroup>
+            <p className="script-field-note">单价单位：元 / 百万 token。请按供应商价格填写；免费本地模型可填 0。估算采用统一单价，优惠、缓存与其他收费以账单为准。</p></>}
             <details className="script-token-settings"><summary>生成长度设置</summary><Field><FieldLabel htmlFor="script-tokens">最大生成量（token）</FieldLabel><Input id="script-tokens" type="number" min={512} max={4096} step={1} value={form.max_tokens} onChange={(event) => change("max_tokens", event.target.value)} /><FieldDescription>默认 2048，用于限制输出长度并估算费用。剧本不完整时需重新报价，平台不会自动重试。</FieldDescription></Field></details>
           </FieldGroup></fieldset></form>}
-        </CardContent><CardFooter><Button type="submit" form="script-brief-form" disabled={loading || working || dirtyEditor || !form.project_id || !form.connection_id || (active?.state === "quoted" && !dirtyQuote)}>{busy === "quote" ? <LoaderCircle data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Sparkles data-icon="inline-start" aria-hidden="true" />}{active ? "获取新报价" : "获取生成报价"}</Button></CardFooter></Card>
+        </CardContent><CardFooter><Button type="submit" form="script-brief-form" disabled={loading || working || dirtyEditor || !form.project_id || !form.connection_id || uses?.left === 0 || (active?.state === "quoted" && !dirtyQuote)}>{busy === "quote" ? <LoaderCircle data-icon="inline-start" aria-hidden="true" className="animate-spin" /> : <Sparkles data-icon="inline-start" aria-hidden="true" />}{active ? "获取新报价" : uses ? "下一步" : "获取生成报价"}</Button></CardFooter></Card>
         <section className="script-history" aria-label="剧本制作记录"><div className="service-section-heading"><div><h2>制作记录</h2><p>当前项目最近 50 次创作</p></div><History aria-hidden="true" /></div>
           {listError && <p role="alert">{listError}<Button variant="ghost" onClick={() => setRefresh((old) => old + 1)}>重新读取</Button></p>}
           {listLoading && <p className="script-field-note" role="status">正在载入制作记录…</p>}
@@ -212,9 +217,9 @@ export function ScriptWorkbench() {
       </div>
 
       <div className="script-manuscript-column">
-        {active && active.origin!=="external" && <Card className="script-quote" role="region" aria-label="剧本生成报价"><CardHeader><div className="script-quote-heading"><div><p className="eyebrow">02 / 费用确认</p><CardTitle>{active.service_name}</CardTitle></div><Badge variant={active.state === "ready" ? "success" : active.state === "failed" || active.state === "uncertain" ? "destructive" : "pending"}>{scriptStateLabels[active.state]}</Badge></div><CardDescription>{active.model} · {active.settings.duration_seconds} 秒剧本</CardDescription></CardHeader><CardContent><dl className="script-quote-lines"><div><dt>预计输入 {active.input_budget} token · 最多输出 {active.settings.max_tokens} token</dt><dd>≈{money(active.estimated_cents)}</dd></div>{active.prompt_tokens != null && <div><dt>服务报告用量：输入 {active.prompt_tokens} / 输出 {active.completion_tokens}</dt><dd>≈{money(active.usage_estimated_cents || 0)}</dd></div>}</dl><p className="script-field-note">按填写的单价和保守输入量估算，最终费用以供应商账单为准。确认后仅提交一次请求。</p>{active.error && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>{scriptStateLabels[active.state]}</AlertTitle><AlertDescription>{active.error}</AlertDescription></Alert>}
-          {active.approved_at && active.state !== "generating" && active.prompt_tokens == null && <p className="script-field-note">本轮用量未由服务确认，请核对供应商账单；费用不按零元处理。</p>}
-          {active.state === "quoted" && dirtyQuote && <p className="script-field-note">需求或价格已修改，请重新获取报价。</p>}</CardContent>{active.state === "quoted" && <CardFooter><Button disabled={working || dirtyQuote} onClick={generate}><Sparkles data-icon="inline-start" aria-hidden="true" />确认费用并生成</Button></CardFooter>}</Card>}
+        {active && active.origin!=="external" && <Card className="script-quote" role="region" aria-label="剧本生成报价"><CardHeader><div className="script-quote-heading"><div><p className="eyebrow">02 / 费用确认</p><CardTitle>{active.service_name}</CardTitle></div><Badge variant={active.state === "ready" ? "success" : active.state === "failed" || active.state === "uncertain" ? "destructive" : "pending"}>{scriptStateLabels[active.state]}</Badge></div><CardDescription>{active.model} · {active.settings.duration_seconds} 秒剧本</CardDescription></CardHeader><CardContent><dl className="script-quote-lines"><div><dt>预计输入 {active.input_budget} token · 最多输出 {active.settings.max_tokens} token</dt><dd>{included ? "算 1 次" : "≈" + money(active.estimated_cents)}</dd></div>{!included && active.prompt_tokens != null && <div><dt>服务报告用量：输入 {active.prompt_tokens} / 输出 {active.completion_tokens}</dt><dd>≈{money(active.usage_estimated_cents || 0)}</dd></div>}</dl><p className="script-field-note">{included ? "用套餐自带的模型，没有生成出来不扣次数。" : "按填写的单价和保守输入量估算，最终费用以供应商账单为准。确认后仅提交一次请求。"}</p>{active.error && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>{scriptStateLabels[active.state]}</AlertTitle><AlertDescription>{active.error}</AlertDescription></Alert>}
+          {active.approved_at && !included && active.state !== "generating" && active.prompt_tokens == null && <p className="script-field-note">本轮用量未由服务确认，请核对供应商账单；费用不按零元处理。</p>}
+          {active.state === "quoted" && dirtyQuote && <p className="script-field-note">需求或价格已修改，请重新获取报价。</p>}</CardContent>{active.state === "quoted" && <CardFooter><Button disabled={working || dirtyQuote} onClick={generate}><Sparkles data-icon="inline-start" aria-hidden="true" />{included ? "确认并生成" : "确认费用并生成"}</Button></CardFooter>}</Card>}
 
         <Card className="script-manuscript" role="region" aria-label="剧本编辑"><CardHeader><div className="script-quote-heading"><div><p className="eyebrow">03 / 审阅与修改</p><CardTitle>让故事落到纸上</CardTitle></div><FilePenLine aria-hidden="true" /></div><CardDescription>{active?.state === "ready" ? (active.origin==="external"?"外部导入剧本。当前剧本属于「":"当前剧本属于「") + (projects.find((project) => project.id === active.project_id)?.name || "原项目") + "」；修改后可保存为新版本。" : "生成后在这里查看、修改并保存剧本。"}</CardDescription></CardHeader>
           <CardContent>{active?.state === "ready" ? <FieldGroup>

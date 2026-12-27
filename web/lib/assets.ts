@@ -24,7 +24,7 @@ export function findAsset(id: string, includeDeleted = false) {
     .get(id) as (StoredAsset & { usage_count: number; version_count: number }) | undefined;
 }
 export function assetPath(asset: Pick<StoredAsset, "id" | "extension">) {
-  return join(dataDir, "assets", asset.id + "." + asset.extension);
+  return join(dataDir(), "assets", asset.id + "." + asset.extension);
 }
 export function metadata(value: { category?: unknown; tags?: unknown }) {
   const category = value.category == null ? "未分类" : value.category;
@@ -79,7 +79,7 @@ export async function saveSource(source: MediaSource, values = { category: "未�
     return source.assetId;
   }
   const id = randomUUID().replaceAll("-", "");
-  await mkdir(join(dataDir, "assets"), { recursive: true });
+  await mkdir(join(dataDir(), "assets"), { recursive: true });
   const path = assetPath({ id, extension: source.extension });
   await writeFile(path, source.buffer, { flag: "wx" });
   try {

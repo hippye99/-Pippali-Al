@@ -1,3 +1,4 @@
+import {requireSpace} from "../../../lib/studios";
 import { checkOrigin,db,handle,RequestError } from "../../../lib/runs";
 import { batchSummary,createBatch,publicBatch } from "../../../lib/batches";
 import { createVideoBatch } from "../../../lib/video-batches";
@@ -14,6 +15,6 @@ export function GET(request:Request){return handle(async()=>{
 });}
 export function POST(request:Request){return handle(async()=>{
  checkOrigin(request);const length=Number(request.headers.get("content-length"));if(!length||length>134*1024*1024)throw new RequestError("每批输入素材最多128 MB",413);
- let form:FormData;try{form=await request.formData();}catch{throw new RequestError("上传格式无效，请重新选择视频");}
+ await requireSpace(length);let form:FormData;try{form=await request.formData();}catch{throw new RequestError("上传格式无效，请重新选择视频");}
  return Response.json(await (form.get("kind")==="video"?createVideoBatch(form):createBatch(form)),{status:202});
 });}

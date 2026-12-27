@@ -1,8 +1,11 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, db, RequestError } from "./runs";
-import type { ServiceConnection } from "./connection-types";
+import { isHosted } from "./studio-scope";
+import { isModelKind, type ServiceConnection } from "./connection-types";
 
 export type { ServiceConnection } from "./connection-types";
 
@@ -14,7 +17,7 @@ export function getConnection(id: unknown) {
 }
 
 function masterKey() {
-  const path = join(dataDir, ".vault-key");
+  const path = join(dataDir(), ".vault-key");
   const temporary = path + "." + randomUUID();
   try {
     writeFileSync(temporary, randomBytes(32), { flag: "wx", mode: 0o600 });
@@ -63,6 +66,17 @@ function connectionAddress(body: Record<string, unknown>) {
   return url.toString().replace(/\/+$/, "");
 }
 
+const internal = new BlockList();
+for (const [address, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["224.0.0.0", 3]] as const) internal.addSubnet(address, bits, "ipv4");
+for (const [address, bits] of [["::", 127], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) internal.addSubnet(address, bits, "ipv6");
+// 其他人开的工作室只能连公网 HTTPS 服务，不能借工作台访问运行机器的内网
+export async function requirePublicAddress(value: unknown) {
+  if (!isHosted() || typeof value !== "string" || !URL.canParse(value)) return;
+  const url = new URL(value), host = url.hostname.replace(/^\[|\]$/g, "");
+  const addresses = await lookup(host, { all: true }).catch(() => []);
+  if (url.protocol !== "https:" || !addresses.length || addresses.some((item) => internal.check(item.address, isIP(item.address) === 6 ? "ipv6" : "ipv4"))) throw new RequestError("请填写公网可以访问的 HTTPS 服务地址");
+}
+
 function validateToken(value: unknown): asserts value is string {
   if (typeof value !== "string" || value.length > 4096 || /[^\x21-\x7e]/.test(value)) {
     throw new RequestError("密钥格式无效，无需认证时请留空");
@@ -95,8 +109,8 @@ export function createConnection(body: Record<string, unknown>) {
   const address = connectionAddress(body);
   validateToken(body.api_key);
   const kind = body.kind ?? "comfyui";
-  if (kind !== "comfyui" && kind !== "api_key" && kind !== "ark_video") throw new RequestError("请选择支持的连接类型");
-  if (kind === "api_key" || kind === "ark_video") {
+  if (kind !== "comfyui" && !isModelKind(kind)) throw new RequestError("请选择支持的连接类型");
+  if (isModelKind(kind)) {
     const model = modelName(body.model);
     if (!body.api_key) throw new RequestError("请填写 API 密钥");
     const id = randomUUID().replaceAll("-", "");
@@ -190,7 +204,7 @@ export async function checkConnection(id: string) {
   let failure: RequestError | undefined;
   try {
     const token = connectionToken(id);
-    const response = await fetch(service.base_url + (service.kind === "api_key" ? "/models" : service.kind === "ark_video" ? "/contents/generations/tasks?page_size=1" : "/system_stats"), {
+    const response = await fetch(service.base_url + (service.kind === "api_key" || service.kind === "voice" ? "/models" : service.kind === "ark_video" ? "/contents/generations/tasks?page_size=1" : "/system_stats"), {
       headers: token ? { Authorization: "Bearer " + token } : {},
       signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store",
     });
@@ -218,6 +232,13 @@ export async function checkConnection(id: string) {
         if (!answer || !Array.isArray(answer.choices)) throw new RequestError("服务响应格式不兼容，请确认支持 OpenAI 兼容接口", 502);
         if (!models.includes(service.model)) models = [...models, service.model];
       }
+    } else if (service.kind === "voice") {
+      // 试一次语音合成会产生费用，所以只核对模型列表
+      if (response.status === 404) { await response.body?.cancel(); throw new RequestError("服务没有提供模型列表，暂时无法测试这个语音模型；也可能是基础地址不对（如缺少 /v1）", 502); }
+      const listed = await readServiceJson(response);
+      if (!listed || !Array.isArray(listed.data)) throw new RequestError("服务响应格式不兼容，请确认支持 OpenAI 兼容接口", 502);
+      models = [...new Set<string>(listed.data.slice(0, 2000).map((entry: { id?: unknown } | null) => entry?.id).filter((name: unknown): name is string => typeof name === "string" && !!name && name.length <= 160 && !(token && name.includes(token))))];
+      if (!models.includes(service.model)) throw new RequestError("服务已连通，但模型列表中没有配置的模型 ID，请编辑后重试", 422);
     } else if (service.kind === "ark_video") {
       const info = await readServiceJson(response);
       if (!info || !Array.isArray(info.items)) throw new RequestError("视频任务列表格式不兼容，请确认使用火山方舟视频接口", 502);

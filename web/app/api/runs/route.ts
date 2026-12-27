@@ -1,3 +1,4 @@
+import { requireSpace } from "../../../lib/studios";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -42,6 +43,7 @@ export function POST(request: Request) {
     if (!length || length > maxUpload + 65_536) {
       throw new RequestError("请选择不超过 32 MB 的 MP4 视频", 413);
     }
+    await requireSpace(length);
     let form: FormData;
     try {
       form = await request.formData();
@@ -63,7 +65,7 @@ export function POST(request: Request) {
       throw new RequestError(service ? "请选择 PNG 或 JPEG 参考图" : "请选择 MP4 视频");
     }
     const id = randomUUID().replaceAll("-", "");
-    const input = join(dataDir, id, "原始视频");
+    const input = join(dataDir(), id, "原始视频");
     await mkdir(input, { recursive: true });
     const reference = service ? (source.extension === "png" ? "reference.png" : "reference.jpg") : null;
     await saveSource(source);

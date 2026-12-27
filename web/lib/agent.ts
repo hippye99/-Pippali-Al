@@ -1,5 +1,5 @@
 import { RequestError } from "./runs";
-import { connectionToken, getConnection } from "./connections";
+import { agentUse, modelAccess, recordUse, refundUse, textModel } from "./included-model";
 
 // One model turn for the board agent. The browser runs the loop and the board tools (so edits show up live
 // and stay undoable); the server only holds the key and talks to the provider.
@@ -64,31 +64,32 @@ async function readJson(response: Response) {
 }
 
 export async function agentTurn(body: Record<string, unknown>) {
-  const service = getConnection(body.connection_id);
+  const service = textModel(body.connection_id);
   if (!service || service.kind !== "api_key" || !service.enabled || service.check_status !== "ok") throw new RequestError("请先选择一个已启用、测试通过的文本模型");
   const request = { model: service.model, messages: messages(body.messages), tools: tools(body.tools), tool_choice: "auto", max_tokens: 2048, stream: false };
-  const token = connectionToken(service.id);
+  const { address, token } = modelAccess(service), run = service.uses ? agentUse(request, body.run_id) : null;
   const timeout = Math.min(120_000, Math.max(100, Number(process.env.PIPPALI_AGENT_TIMEOUT_MS) || 90_000));
   let answer;
   try {
-    const response = await fetch(service.base_url + "/chat/completions", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    const response = await fetch(address + "/chat/completions", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify(request), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(timeout) });
     answer = await readJson(response);
   } catch (error) {
+    if (run) throw new RequestError("套餐自带的模型暂时没有响应，请稍后再试。" + (refundUse(run) ? "这次没有扣次数。" : ""), 502);
     if (error instanceof RequestError) throw error;
     throw new RequestError("模型服务没有响应或连接中断，请稍后再试。", 504);
   }
+  const usage = answer?.usage, count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+  const prompt = count(usage?.prompt_tokens), completion = count(usage?.completion_tokens);
+  if (run) recordUse(run, prompt, completion);
   const choice = answer?.choices?.[0], message = choice?.message;
   if (!message || !(message.content == null || typeof message.content === "string")) throw new RequestError("模型没有返回可用的回复。", 502);
   const clean = (text: string) => text.replaceAll(token, "[密钥已隐藏]");
   let calls: ToolCall[] | undefined;
   try { calls = toolCalls(message.tool_calls?.length ? message.tool_calls : undefined); } catch { throw new RequestError("模型返回的工具调用格式不对。", 502); }
-  const usage = answer?.usage;
-  const prompt = Number.isSafeInteger(usage?.prompt_tokens) && usage.prompt_tokens >= 0 ? usage.prompt_tokens : null;
-  const completion = Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens >= 0 ? usage.completion_tokens : null;
   const priced = service.input_price_cents > 0 || service.output_price_cents > 0;
   const cents = priced && prompt != null && completion != null ? (prompt * service.input_price_cents + completion * service.output_price_cents) / 1_000_000 : null;
   const reasoning = typeof message.reasoning_content === "string" && message.reasoning_content ? clean(message.reasoning_content).slice(0, MAX_REASONING) : undefined;
   return { message: { role: "assistant", content: message.content == null ? null : clean(message.content), ...(reasoning ? { reasoning_content: reasoning } : {}), ...(calls ? { tool_calls: calls.map((call) => ({ ...call, function: { ...call.function, arguments: clean(call.function.arguments) } })) } : {}) },
-    finish_reason: typeof choice.finish_reason === "string" ? choice.finish_reason : null, cents };
+    finish_reason: typeof choice.finish_reason === "string" ? choice.finish_reason : null, cents, ...(run ? { run_id: run, uses: textModel(service.id)?.uses } : {}) };
 }

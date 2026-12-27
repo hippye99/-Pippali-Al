@@ -1,3 +1,4 @@
+import { requireSpace } from "../../../lib/studios";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ export function POST(request: Request) {
     checkOrigin(request);
     const length = Number(request.headers.get("content-length"));
     if (!length || length > 128 * 1024 * 1024 + 65536) throw new RequestError("素材总大小不能超过 128 MB", 413);
+    await requireSpace(length);
     const form = await request.formData();
     const project = requireProject(form.get("project_id"), "video");
     const videos = form.getAll("videos");
@@ -23,7 +25,7 @@ export function POST(request: Request) {
     const flow = resolveFlow(form.get("template_id") || "ollie_local");
     if (flow.kind !== "video") throw new RequestError("请选择视频成片模板");
     const id = randomUUID().replaceAll("-", "");
-    const folder = join(dataDir, id, "media");
+    const folder = join(dataDir(), id, "media");
     const manifest: { name: string; stored: string; kind: string; sha256: string }[] = [];
     const content: Buffer[] = [];
     const sources: MediaSource[] = [];

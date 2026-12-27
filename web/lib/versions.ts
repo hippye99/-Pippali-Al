@@ -32,12 +32,12 @@ function importLegacyVersions(run: Run) {
   try {
     const current = findRun(run.id)!;
     if (!current.history_imported) {
-      const reviews = join(dataDir, run.id, "reviews");
+      const reviews = join(dataDir(), run.id, "reviews");
       const entries = existsSync(reviews) ? readdirSync(reviews) : [];
       for (const revision of entries.filter((entry) => idPattern.test(entry))) {
         const draftPath = join(reviews, revision, "draft.json");
         const draft = JSON.parse(readFileSync(draftPath, "utf8")).frames;
-        const bundle = join(dataDir, run.id, "bundles", revision + ".zip");
+        const bundle = join(dataDir(), run.id, "bundles", revision + ".zip");
         const createdAt = Math.round(statSync(draftPath).mtimeMs);
         const result: VersionResult = {
           in_frame: draft.loop.in_frame,

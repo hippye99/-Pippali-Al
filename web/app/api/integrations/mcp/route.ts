@@ -1,7 +1,9 @@
 import {handle,db,RequestError} from "../../../../lib/runs";
 import {authorizeMcp,mcpBody,importExternal,importReceipt,importedAssets} from "../../../../lib/external-imports";
+import {mainStudio,within} from "../../../../lib/studio-scope";
 export const runtime="nodejs";
-export function POST(request:Request){return handle(async()=>{
+// 接入令牌属于主工作室
+export function POST(request:Request){return handle(()=>within(mainStudio,async()=>{
   authorizeMcp(request);const body=await mcpBody(request);let result;
   switch(body.action){
     case 'status':result={name:'Pippali AI',integration:'mcp-import',version:1};break;
@@ -12,4 +14,4 @@ export function POST(request:Request){return handle(async()=>{
     default:throw new RequestError('不支持的 MCP 接入操作');
   }
   return Response.json(result,{headers:{'Cache-Control':'no-store'}});
-});}
+}),'public');}

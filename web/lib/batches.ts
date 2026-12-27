@@ -62,20 +62,20 @@ export async function createBatch(form:FormData){
  const fingerprint=hash({name,project_id:project?.id||null,flow,sources:sources.map(source=>({name:source.name,sha256:createHash("sha256").update(source.buffer).digest("hex")}))});
  let existing=db().prepare("SELECT id,request_hash FROM batches WHERE request_key=?").get(requestKey);if(existing){if(existing.request_hash!==fingerprint)throw new RequestError("提交内容已变化，请重新获取批次报价",409);return {id:existing.id as string};}
  requireProject(project?.id,"game_frames");for(const source of sources)await saveSource(source);
- const id=uuid(),runIds=sources.map(()=>uuid());const staging=await mkdtemp(join(dataDir,".batch-create-"));const moved:string[]=[];let committed=false;
+ const id=uuid(),runIds=sources.map(()=>uuid());const staging=await mkdtemp(join(dataDir(),".batch-create-"));const moved:string[]=[];let committed=false;
  try{
   for(let index=0;index<sources.length;index++){const dir=join(staging,runIds[index],"原始视频");await mkdir(dir,{recursive:true});await writeFile(join(dir,"source.mp4"),sources[index].buffer);}
   const connection=db();connection.exec("BEGIN IMMEDIATE");try{
    existing=connection.prepare("SELECT id,request_hash FROM batches WHERE request_key=?").get(requestKey);if(existing){if(existing.request_hash!==fingerprint)throw new RequestError("提交内容已变化，请重新获取批次报价",409);connection.exec("COMMIT");return {id:existing.id as string};}
    const currentProject=requireProject(project?.id,"game_frames"),now=Date.now();
    connection.prepare("INSERT INTO batches (id,name,project_id,project_snapshot,flow_snapshot,created_at,item_count,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)").run(id,name,currentProject?.id||null,currentProject?JSON.stringify({id:currentProject.id,name:currentProject.name,kind:currentProject.kind}):null,JSON.stringify(flow),now,sources.length,requestKey,fingerprint);
-   for(let i=0;i<sources.length;i++){renameSync(join(staging,runIds[i]),join(dataDir,runIds[i]));moved.push(runIds[i]);
+   for(let i=0;i<sources.length;i++){renameSync(join(staging,runIds[i]),join(dataDir(),runIds[i]));moved.push(runIds[i]);
     connection.prepare("INSERT INTO runs (id,source_name,state,action,blend,queued_at,history_imported,workflow_kind,project_id) VALUES (?,?,'awaiting_cost_approval','review',?,?,1,'game_frames',?)").run(runIds[i],sources[i].name,params.blend,now,currentProject?.id||null);
     linkSources(runIds[i],[sources[i]]);connection.prepare("INSERT INTO batch_items (batch_id,run_id,position,asset_id,source_name) VALUES (?,?,?,?,?)").run(id,runIds[i],i+1,sources[i].assetId!,sources[i].name);}
    addRound(id,"initial","",requestKey,fingerprint,runIds.map(run=>findRun(run)!),()=>flow,()=>params,()=>null);recordBatchEvent(id,"created",{count:sources.length});
    connection.exec("COMMIT");committed=true;return {id};
   }catch(error){connection.exec("ROLLBACK");throw error;}
- }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const run of moved)await rm(join(dataDir,run),{recursive:true,force:true});}
+ }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const run of moved)await rm(join(dataDir(),run),{recursive:true,force:true});}
 }
 export function confirmRound(batchId:string,roundId:unknown){const batch=publicBatch(findBatch(batchId));if(typeof roundId!=="string"||!idPattern.test(roundId))throw new RequestError("批次报价编号无效");const connection=db();connection.exec("BEGIN IMMEDIATE");let confirmed=0;
  try{roundDetail(roundId,batchId);const items=connection.prepare("SELECT * FROM batch_round_items WHERE round_id=?").all(roundId);

@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew certificate for games.al2p.xyz (pippali-games)
+After=docker.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/root/pippali-games-cert/renew.sh
+TimeoutStartSec=15min

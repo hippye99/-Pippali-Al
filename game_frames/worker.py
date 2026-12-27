@@ -96,7 +96,33 @@ def process(data_dir, job, lock_fd):
     return status["state"], revision, json.dumps(details), json.dumps(status.get("flow_trace", []))
 
 
-def consume(data_dir, lock_fd):
+def studio_dirs(root):
+    """主工作室用根目录，其他工作室各在 studios/<编号>/，数据互不相通。"""
+    others = root / "studios"
+    return [root] + (sorted(path for path in others.iterdir() if path.is_dir()) if others.is_dir() else [])
+
+
+def connect(data_dir):
+    database_path = data_dir / "runs.sqlite"
+    if not database_path.exists():
+        return None
+    connection = sqlite3.connect(database_path, timeout=5, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_deliveries'"
+    ).fetchone()
+    columns = connection.execute("PRAGMA table_info(runs)").fetchall()
+    if table is None or not any(column["name"] == "workflow_kind" for column in columns):
+        connection.close()
+        return None
+    connection.execute("UPDATE runs SET state = 'queued' WHERE state = 'running'")
+    connection.execute("UPDATE project_deliveries SET state = 'queued' WHERE state = 'building'")
+    recover_voices(connection, data_dir)
+    recover_shots(connection, data_dir)
+    return connection
+
+
+def consume(root, lock_fd):
     running = True
 
     def stop(_signum, _frame):
@@ -106,155 +132,156 @@ def consume(data_dir, lock_fd):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
-    database_path = data_dir / "runs.sqlite"
-    connection = None
+    connections = {}
     try:
         while running:
-            if connection is None:
-                if not database_path.exists():
-                    time.sleep(0.4)
-                    continue
-                connection = sqlite3.connect(database_path, timeout=5, isolation_level=None)
-                connection.row_factory = sqlite3.Row
-                table = connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_deliveries'"
-                ).fetchone()
-                columns = connection.execute("PRAGMA table_info(runs)").fetchall()
-                if table is None or not any(column["name"] == "workflow_kind" for column in columns):
-                    connection.close()
-                    connection = None
-                    time.sleep(0.4)
-                    continue
-                connection.execute("UPDATE runs SET state = 'queued' WHERE state = 'running'")
-                connection.execute("UPDATE project_deliveries SET state = 'queued' WHERE state = 'building'")
-                recover_voices(connection, data_dir)
-                recover_shots(connection, data_dir)
-
-            consume_delivery(connection, data_dir, lock_fd)
-            if not running:
-                break
-            consume_voice(connection, data_dir, lock_fd)
-            if not running:
-                break
-            consume_shot(connection, data_dir, lock_fd)
-            if not running:
-                break
-            job = connection.execute("""
-                UPDATE runs SET state = 'running'
-                WHERE id = (SELECT id FROM runs WHERE state = 'queued'
-                    OR (state = 'waiting_remote' AND queued_at <= CAST(strftime('%s','now') AS INTEGER) * 1000)
-                    ORDER BY queued_at, id LIMIT 1)
-                RETURNING *
-            """).fetchone()
-            if job is None:
+            worked = False
+            # 每个工作室轮流做一件，避免一家的长队列挡住别家
+            for data_dir in studio_dirs(root):
+                if not running:
+                    break
+                try:
+                    if data_dir not in connections:
+                        connection = connect(data_dir)
+                        if connection is None:
+                            continue
+                        connections[data_dir] = connection
+                    worked = step(connections[data_dir], data_dir, lock_fd, lambda: running) or worked
+                except Exception as exc:
+                    # 主工作室出错照旧退出；其他工作室出错只影响它自己，下一轮重新连接
+                    if data_dir == root:
+                        raise
+                    print(f"工作室 {data_dir.name} 出错：{exc}", file=sys.stderr, flush=True)
+                    broken = connections.pop(data_dir, None)
+                    if broken is not None:
+                        broken.close()
+            if not worked:
                 time.sleep(0.4)
-                continue
-            job = dict(job)
-            job["execution_flow"] = job["flow_snapshot"]
-            job["rerun_from"] = "auto"
-
-            try:
-                if job["action"] == "review" and job["quote_id"]:
-                    quote = connection.execute(
-                        "SELECT * FROM cost_quotes WHERE id = ? AND run_id = ?",
-                        (job["quote_id"], job["id"]),
-                    ).fetchone()
-                    if quote is None or quote["approved_at"] is None or quote["status"] != "approved":
-                        raise ValueError("本次运行尚未获得有效的费用批准")
-                    if job["workflow_kind"] == "video" and quote["mode"] != "local":
-                        raise ValueError("视频成片仅使用本地处理")
-                    job["execution_flow"] = quote["flow_snapshot"] or job["flow_snapshot"]
-                    job["rerun_from"] = quote["rerun_from"]
-                    if job["execution_flow"]:
-                        flows.validate(json.loads(job["execution_flow"]))
-                    # 模拟供应商已交付的 GPU 任务以报价 id 为唯一标识。
-                    # 先持久化一次结算，进程恢复后复用它和已有视频。
-                    if quote["mode"] == "comfyui":
-                        connection.execute(
-                            "UPDATE cost_quotes SET started_at = COALESCE(started_at, ?) WHERE id = ?",
-                            (round(time.time() * 1000), quote["id"]),
-                        )
-                        generate(connection, data_dir, job, quote)
-                    else:
-                        if job["workflow_kind"] != "video":
-                            check_video(data_dir / job["id"] / "原始视频" / "source.mp4")
-                        gpu_seconds = 90 if quote["mode"] == "mock_gpu" else 0
-                        actual_cents = (gpu_seconds * 390 + 3599) // 3600
-                        connection.execute("""
-                            UPDATE cost_quotes SET actual_cents = ?, gpu_seconds = ?,
-                                started_at = COALESCE(started_at, ?)
-                            WHERE id = ? AND actual_cents IS NULL
-                        """, (actual_cents, gpu_seconds, round(time.time() * 1000), job["quote_id"]))
-                if job["action"] == "review" and job["workflow_kind"] != "video":
-                    check_video(data_dir / job["id"] / "原始视频" / "source.mp4")
-                state, revision, result, flow_trace = process(data_dir, job, lock_fd)
-            except RemotePending as exc:
-                connection.execute(
-                    "UPDATE runs SET state = 'waiting_remote', error = ?, queued_at = ? WHERE id = ?",
-                    (str(exc), round(time.time() * 1000) + 15000, job["id"]),
-                )
-            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                message = "处理超时，请尝试更短的视频" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    connection.execute(
-                        "UPDATE runs SET state = 'failed', error = ? WHERE id = ?",
-                        (message[:300], job["id"]),
-                    )
-                    if job["action"] == "review" and job["quote_id"]:
-                        finished_at = round(time.time() * 1000)
-                        connection.execute("""
-                            UPDATE cost_quotes SET status = 'failed', error = ?, finished_at = ?,
-                                elapsed_ms = CASE WHEN started_at IS NOT NULL THEN MAX(0, ? - started_at) END
-                            WHERE id = ?
-                        """, (message[:300], finished_at, finished_at, job["quote_id"]))
-                    connection.execute("COMMIT")
-                except Exception:
-                    connection.execute("ROLLBACK")
-                    raise
-                print(f'{job["id"]}: {message}', file=sys.stderr, flush=True)
-            else:
-                draft_path = data_dir / job["id"] / "reviews" / revision / "draft.json"
-                review_draft = json.loads(draft_path.read_text())
-                draft = review_draft.get("frames", {})
-                timeline = review_draft.get("flow", {}).get("params", {}).get("timeline", {})
-                used_names = {item["file"] for key in ("shots", "audio") for item in timeline.get(key, [])}
-                approved_at = round(time.time() * 1000) if state == "approved" else None
-                parent = job["revision"] if job["action"] == "review" else None
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    connection.execute("""
-                        INSERT INTO run_versions
-                            (run_id, revision, created_at, approved_at, parent_revision, reason, blend, result, flow_trace)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(run_id, revision) DO UPDATE SET
-                            approved_at = COALESCE(run_versions.approved_at, excluded.approved_at),
-                            flow_trace = excluded.flow_trace
-                    """, (job["id"], revision, round(draft_path.stat().st_mtime * 1000),
-                          approved_at, parent, job["pending_reason"], draft.get("seam_blend", {}).get("frames", 0), result, flow_trace))
-                    for source in connection.execute("SELECT asset_id, source_name FROM run_assets WHERE run_id = ?", (job["id"],)).fetchall():
-                        if job["workflow_kind"] != "video" or source["source_name"] in used_names:
-                            connection.execute("INSERT OR IGNORE INTO version_assets (run_id, revision, asset_id) VALUES (?, ?, ?)",
-                                               (job["id"], revision, source["asset_id"]))
-                    connection.execute(
-                        "UPDATE runs SET state = ?, revision = ?, result = ?, error = NULL, pending_reason = '' WHERE id = ?",
-                        (state, revision, result, job["id"]),
-                    )
-                    if job["action"] == "review" and job["quote_id"]:
-                        finished_at = round(time.time() * 1000)
-                        connection.execute("""
-                            UPDATE cost_quotes SET status = 'completed', revision = ?, finished_at = ?,
-                                elapsed_ms = MAX(0, ? - started_at)
-                            WHERE id = ?
-                        """, (revision, finished_at, finished_at, job["quote_id"]))
-                    connection.execute("COMMIT")
-                except Exception:
-                    connection.execute("ROLLBACK")
-                    raise
-                print(f'{job["id"]}: {state}', flush=True)
     finally:
-        if connection is not None:
+        for connection in connections.values():
             connection.close()
+
+
+def step(connection, data_dir, lock_fd, keep_going):
+    """处理一个工作室的下一件事，返回有没有做事。"""
+    worked = False
+    for task in (consume_delivery, consume_voice, consume_shot):
+        worked = bool(task(connection, data_dir, lock_fd)) or worked
+        if not keep_going():
+            return worked
+    job = connection.execute("""
+        UPDATE runs SET state = 'running'
+        WHERE id = (SELECT id FROM runs WHERE state = 'queued'
+            OR (state = 'waiting_remote' AND queued_at <= CAST(strftime('%s','now') AS INTEGER) * 1000)
+            ORDER BY queued_at, id LIMIT 1)
+        RETURNING *
+    """).fetchone()
+    if job is None:
+        return worked
+    job = dict(job)
+    job["execution_flow"] = job["flow_snapshot"]
+    job["rerun_from"] = "auto"
+
+    try:
+        if job["action"] == "review" and job["quote_id"]:
+            quote = connection.execute(
+                "SELECT * FROM cost_quotes WHERE id = ? AND run_id = ?",
+                (job["quote_id"], job["id"]),
+            ).fetchone()
+            if quote is None or quote["approved_at"] is None or quote["status"] != "approved":
+                raise ValueError("本次运行尚未获得有效的费用批准")
+            if job["workflow_kind"] == "video" and quote["mode"] != "local":
+                raise ValueError("视频成片仅使用本地处理")
+            job["execution_flow"] = quote["flow_snapshot"] or job["flow_snapshot"]
+            job["rerun_from"] = quote["rerun_from"]
+            if job["execution_flow"]:
+                flows.validate(json.loads(job["execution_flow"]))
+            # 模拟供应商已交付的 GPU 任务以报价 id 为唯一标识。
+            # 先持久化一次结算，进程恢复后复用它和已有视频。
+            if quote["mode"] == "comfyui":
+                connection.execute(
+                    "UPDATE cost_quotes SET started_at = COALESCE(started_at, ?) WHERE id = ?",
+                    (round(time.time() * 1000), quote["id"]),
+                )
+                generate(connection, data_dir, job, quote)
+            else:
+                if job["workflow_kind"] != "video":
+                    check_video(data_dir / job["id"] / "原始视频" / "source.mp4")
+                gpu_seconds = 90 if quote["mode"] == "mock_gpu" else 0
+                actual_cents = (gpu_seconds * 390 + 3599) // 3600
+                connection.execute("""
+                    UPDATE cost_quotes SET actual_cents = ?, gpu_seconds = ?,
+                        started_at = COALESCE(started_at, ?)
+                    WHERE id = ? AND actual_cents IS NULL
+                """, (actual_cents, gpu_seconds, round(time.time() * 1000), job["quote_id"]))
+        if job["action"] == "review" and job["workflow_kind"] != "video":
+            check_video(data_dir / job["id"] / "原始视频" / "source.mp4")
+        state, revision, result, flow_trace = process(data_dir, job, lock_fd)
+    except RemotePending as exc:
+        connection.execute(
+            "UPDATE runs SET state = 'waiting_remote', error = ?, queued_at = ? WHERE id = ?",
+            (str(exc), round(time.time() * 1000) + 15000, job["id"]),
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        message = "处理超时，请尝试更短的视频" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute(
+                "UPDATE runs SET state = 'failed', error = ? WHERE id = ?",
+                (message[:300], job["id"]),
+            )
+            if job["action"] == "review" and job["quote_id"]:
+                finished_at = round(time.time() * 1000)
+                connection.execute("""
+                    UPDATE cost_quotes SET status = 'failed', error = ?, finished_at = ?,
+                        elapsed_ms = CASE WHEN started_at IS NOT NULL THEN MAX(0, ? - started_at) END
+                    WHERE id = ?
+                """, (message[:300], finished_at, finished_at, job["quote_id"]))
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        print(f'{job["id"]}: {message}', file=sys.stderr, flush=True)
+    else:
+        draft_path = data_dir / job["id"] / "reviews" / revision / "draft.json"
+        review_draft = json.loads(draft_path.read_text())
+        draft = review_draft.get("frames", {})
+        timeline = review_draft.get("flow", {}).get("params", {}).get("timeline", {})
+        used_names = {item["file"] for key in ("shots", "audio") for item in timeline.get(key, [])}
+        approved_at = round(time.time() * 1000) if state == "approved" else None
+        parent = job["revision"] if job["action"] == "review" else None
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute("""
+                INSERT INTO run_versions
+                    (run_id, revision, created_at, approved_at, parent_revision, reason, blend, result, flow_trace)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, revision) DO UPDATE SET
+                    approved_at = COALESCE(run_versions.approved_at, excluded.approved_at),
+                    flow_trace = excluded.flow_trace
+            """, (job["id"], revision, round(draft_path.stat().st_mtime * 1000),
+                  approved_at, parent, job["pending_reason"], draft.get("seam_blend", {}).get("frames", 0), result, flow_trace))
+            for source in connection.execute("SELECT asset_id, source_name FROM run_assets WHERE run_id = ?", (job["id"],)).fetchall():
+                if job["workflow_kind"] != "video" or source["source_name"] in used_names:
+                    connection.execute("INSERT OR IGNORE INTO version_assets (run_id, revision, asset_id) VALUES (?, ?, ?)",
+                                       (job["id"], revision, source["asset_id"]))
+            connection.execute(
+                "UPDATE runs SET state = ?, revision = ?, result = ?, error = NULL, pending_reason = '' WHERE id = ?",
+                (state, revision, result, job["id"]),
+            )
+            if job["action"] == "review" and job["quote_id"]:
+                finished_at = round(time.time() * 1000)
+                connection.execute("""
+                    UPDATE cost_quotes SET status = 'completed', revision = ?, finished_at = ?,
+                        elapsed_ms = MAX(0, ? - started_at)
+                    WHERE id = ?
+                """, (revision, finished_at, finished_at, job["quote_id"]))
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        print(f'{job["id"]}: {state}', flush=True)
+    return True
 
 
 def main():

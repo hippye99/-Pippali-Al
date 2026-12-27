@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import catalog from "./flow-catalog.json";
+import { requireAccess, resolveStudio, type Access } from "./accounts";
+import { currentStudio, dataDir, studioDir, within } from "./studio-scope";
 
-export const dataDir = resolve(process.env.PIPPALI_DATA_DIR || "../.pippali-data");
+export { dataDir };
 export const previewName = "预览_90px_实际尺寸_原速.gif";
 export const idPattern = /^[0-9a-f]{32}$/;
 export const maxUpload = 32 * 1024 * 1024;
@@ -30,12 +32,14 @@ export type Run = {
   project_id: string | null;
 };
 
-let database: DatabaseSync | undefined;
+const databases = new Map<string, DatabaseSync>();
 
-export function db() {
+export function db(studio = currentStudio()) {
+  let database = databases.get(studio);
   if (!database) {
-    mkdirSync(dataDir, { recursive: true });
-    const connection = new DatabaseSync(join(dataDir, "runs.sqlite"));
+    const directory = studioDir(studio);
+    mkdirSync(directory, { recursive: true });
+    const connection = new DatabaseSync(join(directory, "runs.sqlite"));
     connection.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -212,6 +216,49 @@ export function db() {
         created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,request_key TEXT NOT NULL UNIQUE,request_hash TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS canvases_project ON canvases(project_id,updated_at);
+      CREATE TABLE IF NOT EXISTS studio_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (
+        id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('owner','member')), password_hash TEXT,
+        created_at INTEGER NOT NULL, last_login_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS member_google (
+        member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, sub TEXT NOT NULL UNIQUE, email TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS google_guests (token_hash TEXT PRIMARY KEY, sub TEXT NOT NULL UNIQUE, email TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      DROP TABLE IF EXISTS join_requests;
+      CREATE TABLE IF NOT EXISTS studios (id TEXT PRIMARY KEY, plan TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS studio_places (sub TEXT NOT NULL, studio_id TEXT NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY(sub, studio_id));
+      CREATE TABLE IF NOT EXISTS studio_uses (id TEXT PRIMARY KEY, studio_id TEXT NOT NULL, period TEXT NOT NULL, kind TEXT NOT NULL, calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cents REAL NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS studio_uses_period ON studio_uses(studio_id, period);
+      CREATE TABLE IF NOT EXISTS studio_invites (studio_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS community_admins (member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS community_projects (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, body TEXT NOT NULL, credit TEXT NOT NULL, link TEXT NOT NULL,
+        stage TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS community_notices (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS community_updates (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES community_projects(id) ON DELETE CASCADE, body TEXT NOT NULL, stage TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS community_updates_project ON community_updates(project_id, created_at);
+      CREATE TABLE IF NOT EXISTS community_codes (
+        code TEXT PRIMARY KEY, note TEXT NOT NULL, uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS community_passes (token_hash TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES community_codes(code) ON DELETE CASCADE, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS community_ideas (
+        id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, code TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+        reference TEXT NOT NULL, part TEXT NOT NULL, contact TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', reply TEXT NOT NULL DEFAULT '', replied_at INTEGER,
+        project_id TEXT REFERENCES community_projects(id) ON DELETE SET NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS member_sessions (
+        token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS member_links (
+        token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL UNIQUE REFERENCES members(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS canvas_versions (
         id TEXT PRIMARY KEY,canvas_id TEXT NOT NULL,number INTEGER NOT NULL,title TEXT NOT NULL,graph TEXT NOT NULL,
         created_at INTEGER NOT NULL,request_key TEXT NOT NULL,request_hash TEXT NOT NULL,parent_version_id TEXT,
@@ -402,6 +449,8 @@ export function db() {
           connection.exec("ALTER TABLE connections ADD COLUMN " + name + " " + definition);
         }
       }
+      // 文本和配音以前共用一类：只用来配过音的连接归到语音合成
+      connection.exec("UPDATE connections SET kind='voice' WHERE kind='api_key' AND id IN (SELECT connection_id FROM script_jobs WHERE kind='voice') AND id NOT IN (SELECT connection_id FROM script_jobs WHERE kind!='voice')");
       const columns = connection.prepare("PRAGMA table_info(runs)").all();
       if (!columns.some((column) => column.name === "pending_reason")) {
         connection.exec("ALTER TABLE runs ADD COLUMN pending_reason TEXT NOT NULL DEFAULT ''");
@@ -453,7 +502,7 @@ export function db() {
       connection.close();
       throw error;
     }
-    database = connection;
+    databases.set(studio, database = connection);
   }
   return database;
 }
@@ -469,9 +518,10 @@ export class RequestError extends Error {
   }
 }
 
-export async function handle(operation: () => Promise<Response>) {
+// 所有接口都经过这里：启用登录后，默认要求已登录；owner 只给负责人，public 不检查登录
+export async function handle(operation: () => Promise<Response>, access: Access = "member") {
   try {
-    return await operation();
+    return await within(await resolveStudio(), async () => { await requireAccess(access); return operation(); });
   } catch (error) {
     if (error instanceof RequestError) {
       return Response.json({ error: error.message }, { status: error.status });

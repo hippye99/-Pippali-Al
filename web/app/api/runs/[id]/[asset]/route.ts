@@ -17,7 +17,7 @@ export function GET(request: Request, context: Context) {
     }
     const version = listVersions(run).find((entry) => entry.revision === revision);
     if (!version) throw new RequestError("找不到这个版本的文件", 404);
-    const root = join(dataDir, id);
+    const root = join(dataDir(), id);
     let path: string;
     let type: string;
     const headers = new Headers({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });

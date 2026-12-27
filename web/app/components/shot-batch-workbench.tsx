@@ -1,4 +1,6 @@
 "use client";
+import { pickService } from "../../lib/studio-defaults";
+import { useStudio } from "./studio-context";
 import { AppCheckbox } from "@/app/components/form-controls";
 import {useEffect,useRef,useState} from "react";
 import {CircleAlert,Film,Save,Sparkles} from "lucide-react";
@@ -26,7 +28,8 @@ const initial:Form={project_id:"",source_board_id:"",source_version_id:"",connec
 const post=(body?:unknown):RequestInit=>({method:"POST",headers:{"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
 const active=(batch:ShotBatch|null)=>!!batch?.jobs.some(job=>activeShotStates.includes(job.state));
 export function ShotBatchWorkbench(){
-  const [form,setForm]=useState(initial),[items,setItems]=useState<Item[]>([]),[batch,setBatch]=useState<ShotBatch|null>(null),[recent,setRecent]=useState<ShotBatch[]>([]);
+  const { defaults } = useStudio();
+  const [form, setForm] = useState<Form>(()=>({...initial,ratio:defaults.ratio,resolution:defaults.resolution})),[items,setItems]=useState<Item[]>([]),[batch,setBatch]=useState<ShotBatch|null>(null),[recent,setRecent]=useState<ShotBatch[]>([]);
   const [projects,setProjects]=useState<ProjectOption[]>([]),[services,setServices]=useState<ServiceConnection[]>([]),[boards,setBoards]=useState<StoryboardJob[]>([]),[versions,setVersions]=useState<ScriptVersion[]>([]);
   const [loading,setLoading]=useState(true),[sourceLoading,setSourceLoading]=useState(false),[busy,setBusy]=useState(""),[error,setError]=useState(""),[sourceError,setSourceError]=useState(""),[notice,setNotice]=useState(""),[reload,setReload]=useState(0),[quoted,setQuoted]=useState("");
   const initialized=useRef(false),sourceKey=useRef(""),quoteRequest=useRef<{fingerprint:string;key:string}|null>(null);
@@ -53,7 +56,7 @@ export function ShotBatchWorkbench(){
       if(query.get("batch")){const value=await scriptApi<{batch:ShotBatch}>("/api/shot-batches/"+query.get("batch"),{signal:controller.signal});if(!controller.signal.aborted)accept(value.batch,true);}
       else{const source=query.get("board")?await scriptApi<BoardDetail>("/api/storyboards/"+query.get("board"),{signal:controller.signal}):null;
         if(query.get("version")&&!source?.versions.some(version=>version.id===query.get("version")))throw new Error("指定的分镜版本不存在，请重新选择。");
-        if(!controller.signal.aborted)setForm(old=>({...old,project_id:source?.storyboard.project_id||(available.projects.some(project=>project.id===query.get("project"))?query.get("project")!:available.projects[0]?.id||""),source_board_id:source?.storyboard.id||"",source_version_id:query.get("version")||source?.versions[0]?.id||"",connection_id:connections.connections.find(service=>service.enabled&&service.check_status==="ok")?.id||""}));}
+        if(!controller.signal.aborted)setForm(old=>({...old,project_id:source?.storyboard.project_id||(available.projects.some(project=>project.id===query.get("project"))?query.get("project")!:available.projects[0]?.id||""),source_board_id:source?.storyboard.id||"",source_version_id:query.get("version")||source?.versions[0]?.id||"",connection_id:pickService(connections.connections, defaults.video_connection)}));}
       initialized.current=true;
     }).catch((failure:Error)=>{if(!controller.signal.aborted)setError(failure.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();
   },[reload]);
@@ -88,7 +91,7 @@ export function ShotBatchWorkbench(){
       <Choice id="group-project" label="所属项目" value={form.project_id} options={projects.map(project=>({value:project.id,label:project.name}))} disabled={working||loading} onChange={value=>change("project_id",value)}/>
       <Choice id="group-board" label="来源分镜" value={form.source_board_id} options={boards.map(board=>({value:board.id,label:board.title}))} disabled={working||loading} onChange={value=>change("source_board_id",value)}>{!loading&&!boards.length&&<a href={"/storyboards?project="+form.project_id}>先生成并保存一版分镜</a>}</Choice>
       <Choice id="group-version" label="分镜版本" value={form.source_version_id} options={versions.map((version,index)=>({value:version.id,label:"版本 "+(versions.length-index)+" · "+new Date(version.created_at).toLocaleString("zh-CN")}))} disabled={working||loading||sourceLoading} onChange={value=>change("source_version_id",value)}/>
-      <Choice id="group-service" label="视频模型服务" value={form.connection_id} options={usable.map(service=>({value:service.id,label:service.name+" · "+service.model}))} disabled={working||loading} onChange={value=>change("connection_id",value)}><a href="/connections">{usable.length?"管理视频连接":"先添加并测试方舟视频服务"}</a>。须支持文生视频及所选规格。</Choice>
+      <Choice id="group-service" label="视频模型服务" value={form.connection_id} options={usable.map(service=>({value:service.id,label:service.name+" · "+service.model}))} disabled={working||loading} onChange={value=>change("connection_id",value)}><a href="/settings/models">{usable.length?"管理视频连接":"先添加并测试方舟视频服务"}</a>。须支持文生视频及所选规格。</Choice>
       <div className="script-paired-fields"><Choice id="group-ratio" label="画幅" value={form.ratio} options={["16:9","9:16","1:1"].map(value=>({value,label:value}))} disabled={working} onChange={value=>change("ratio",value)}/><Choice id="group-resolution" label="分辨率" value={form.resolution} options={["480p","720p"].map(value=>({value,label:value}))} disabled={working} onChange={value=>change("resolution",value)}/></div>
       <Field><FieldLabel htmlFor="group-price">每百万输出 token 单价（元）</FieldLabel><Input id="group-price" inputMode="decimal" value={form.price} disabled={working} onChange={event=>change("price",event.target.value)} placeholder="填写本模型与规格的单价"/><FieldDescription>按每镜预计用量分别向上取整到分，再汇总；免费服务可明确填 0。</FieldDescription></Field>
       <Field><FieldLabel htmlFor="group-tokens">每镜默认预计用量（token）</FieldLabel><Input id="group-tokens" type="number" min={1000} max={50000000} step={1} value={form.estimated_tokens} disabled={working} onChange={event=>change("estimated_tokens",event.target.value)}/><FieldDescription>仅用于报价，不限制供应商实际支出；可在单个镜头中覆盖。</FieldDescription></Field>

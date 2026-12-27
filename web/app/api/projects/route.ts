@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { checkOrigin, db, handle, RequestError } from "../../../lib/runs";
 import { projectSummary, projectValues } from "../../../lib/projects";
+import { requireProjectRoom } from "../../../lib/studios";
+import { projectCover } from "../../../lib/canvases";
 export function GET(request: Request) {
   return handle(async () => {
     const query = new URL(request.url).searchParams; const kind = query.get("kind") || ""; const search = query.get("q") || "";
@@ -13,12 +15,13 @@ export function GET(request: Request) {
     if (cursor) { const [time, id] = cursor.split(":"); clauses.push("(created_at < ? OR (created_at = ? AND id < ?))"); args.push(Number(time), Number(time), id); }
     const rows = db().prepare(`SELECT * FROM projects WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC,id DESC LIMIT 25`).all(...args);
     const page = rows.slice(0, 24); const last = page.at(-1);
-    return Response.json({ projects: page.map((row) => ({ ...row, ...projectSummary(row.id as string) })), next_cursor: rows.length > 24 && last ? last.created_at + ":" + last.id : null }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ projects: page.map((row) => ({ ...row, ...projectSummary(row.id as string), cover: projectCover(row.id as string) })), next_cursor: rows.length > 24 && last ? last.created_at + ":" + last.id : null }, { headers: { "Cache-Control": "no-store" } });
   });
 }
 export function POST(request: Request) {
   return handle(async () => {
     checkOrigin(request); const values = projectValues(await request.json()); const id = randomUUID().replaceAll("-", ""); const now = Date.now();
+    requireProjectRoom();
     db().prepare("INSERT INTO projects (id,name,description,kind,created_at,updated_at) VALUES (?,?,?,?,?,?)").run(id, values.name, values.description, values.kind, now, now);
     return Response.json({ id, ...values, created_at: now, updated_at: now }, { status: 201 });
   });

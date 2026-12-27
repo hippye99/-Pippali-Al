@@ -95,7 +95,7 @@ def consume_one(connection, data_dir, lock_fd):
             raise VoiceFailure("来源分镜版本已变化，请重新获取配音报价。")
         project = connection.execute("SELECT kind FROM projects WHERE id=?", (job["project_id"],)).fetchone()
         service = connection.execute("SELECT * FROM connections WHERE id=?", (job["connection_id"],)).fetchone()
-        if not project or project["kind"] not in ("video", "mixed") or not service or service["kind"] != "api_key" or not service["enabled"] or service["updated_at"] != job["connection_version"] or service["check_status"] != "ok":
+        if not project or project["kind"] not in ("video", "mixed") or not service or service["kind"] != "voice" or not service["enabled"] or service["updated_at"] != job["connection_version"] or service["check_status"] != "ok":
             raise VoiceFailure("项目或语音服务配置已变化，请检查后重新报价。")
         try:
             encrypted = base64.b64decode(service["encrypted_config"])

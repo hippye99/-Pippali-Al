@@ -38,7 +38,7 @@ export async function createVideoBatch(form:FormData){
  const reuse=(row:NonNullable<ReturnType<typeof previous>>)=>{if(row.request_hash!==fingerprint)throw new RequestError("提交内容已变化，请重新获取批次报价",409);return {id:row.id as string};};
  const existing=previous();if(existing)return reuse(existing);
  requireProject(project?.id,"video");for(const source of sources.values())await saveSource(source);
- const id=uuid(),staging=await mkdtemp(join(dataDir,".batch-create-")),moved:string[]=[];let committed=false;
+ const id=uuid(),staging=await mkdtemp(join(dataDir(),".batch-create-")),moved:string[]=[];let committed=false;
  try{
   for(const group of groups){const folder=join(staging,group.id,"media");await mkdir(folder,{recursive:true});const files=[];
    for(let index=0;index<group.inputs.length;index++){const source=group.inputs[index],stored="asset_"+index+"."+source.extension;await writeFile(join(folder,stored),source.buffer);files.push({name:source.name,stored,kind:source.kind,sha256:createHash("sha256").update(source.buffer).digest("hex")});}
@@ -48,12 +48,12 @@ export async function createVideoBatch(form:FormData){
    const duplicate=previous();if(duplicate){const result=reuse(duplicate);connection.exec("COMMIT");return result;}
    const currentProject=requireProject(project?.id,"video"),now=Date.now();
    connection.prepare("INSERT INTO batches (id,name,project_id,project_snapshot,flow_snapshot,created_at,item_count,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)").run(id,name,currentProject?.id||null,currentProject?JSON.stringify({id:currentProject.id,name:currentProject.name,kind:currentProject.kind}):null,JSON.stringify(flow),now,groups.length,key,fingerprint);
-   for(const group of groups){renameSync(join(staging,group.id),join(dataDir,group.id));moved.push(group.id);
+   for(const group of groups){renameSync(join(staging,group.id),join(dataDir(),group.id));moved.push(group.id);
     connection.prepare("INSERT INTO runs (id,source_name,state,action,blend,queued_at,history_imported,workflow_kind,project_id) VALUES (?,?,'awaiting_cost_approval','review',0,?,1,'video',?)").run(group.id,group.title,now,currentProject?.id||null);
     linkSources(group.id,group.inputs);connection.prepare("INSERT INTO batch_items (batch_id,run_id,position,asset_id,source_name) VALUES (?,?,?,?,?)").run(id,group.id,group.position,group.inputs.find(source=>source.kind==="video")!.assetId!,group.title);
    }
    addRound(id,"initial","",key,fingerprint,groups.map(group=>findRun(group.id)!),run=>groups.find(group=>group.id===run.id)!.flow,()=>({start:null,end:null,blend:0}),()=>null);
    recordBatchEvent(id,"created",{count:groups.length,kind:"video"});connection.exec("COMMIT");committed=true;return {id};
   }catch(error){connection.exec("ROLLBACK");throw error;}
- }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const run of moved)await rm(join(dataDir,run),{recursive:true,force:true});}
+ }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const run of moved)await rm(join(dataDir(),run),{recursive:true,force:true});}
 }

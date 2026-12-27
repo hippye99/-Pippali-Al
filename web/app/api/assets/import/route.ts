@@ -14,7 +14,7 @@ export function POST(request: Request) {
     for (const run of rows.slice(0, 8)) {
       if (["queued", "running", "waiting_remote"].includes(run.state)) { skipped.push({ name: run.source_name, reason: "任务正在运行，稍后可再次导入" }); continue; }
       try {
-        const root = join(dataDir, run.id);
+        const root = join(dataDir(), run.id);
         const sources: MediaSource[] = [];
         if (run.workflow_kind === "video") {
           const manifest = JSON.parse(await readFile(join(root, "media", "manifest.json"), "utf8"));

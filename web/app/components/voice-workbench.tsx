@@ -1,4 +1,6 @@
 "use client";
+import { pickService } from "../../lib/studio-defaults";
+import { useStudio } from "./studio-context";
 import { AppCheckbox } from "@/app/components/form-controls";
 import {CanvasOriginNotice,canvasOriginPayload,canvasWorkbenchAddress} from "./canvas-origin";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -29,6 +31,7 @@ const key = () => crypto.randomUUID().replaceAll("-", "");
 const post = (body?: unknown): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
 
 export function VoiceWorkbench() {
+  const { defaults } = useStudio();
   const [form, setForm] = useState<Form>(initial); const [lines, setLines] = useState<Line[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]); const [services, setServices] = useState<ServiceConnection[]>([]);
   const [boards, setBoards] = useState<StoryboardJob[]>([]); const [versions, setVersions] = useState<ScriptVersion[]>([]);
@@ -68,7 +71,7 @@ export function VoiceWorkbench() {
   }
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setResourceError("");
-    Promise.all([scriptApi<{ projects: ProjectOption[] }>("/api/projects?choices=1&kind=video", { signal: controller.signal }), scriptApi<{ connections: ServiceConnection[] }>("/api/connections?kind=api_key", { signal: controller.signal })])
+    Promise.all([scriptApi<{ projects: ProjectOption[] }>("/api/projects?choices=1&kind=video", { signal: controller.signal }), scriptApi<{ connections: ServiceConnection[] }>("/api/connections?kind=voice", { signal: controller.signal })])
       .then(async ([available, connections]) => {
         if (controller.signal.aborted) return; setProjects(available.projects); setServices(connections.connections); if (initialized.current) return;
         const query = new URLSearchParams(window.location.search); let batchId = query.get("batch");
@@ -78,7 +81,7 @@ export function VoiceWorkbench() {
           const source = query.get("board") ? await scriptApi<BoardDetail>("/api/storyboards/" + query.get("board"), { signal: controller.signal }) : null;
           if (query.get("version") && !source?.versions.some((version) => version.id === query.get("version"))) throw new Error("指定的分镜版本不存在，请重新选择。");
           if (!controller.signal.aborted) setForm((old) => ({ ...old, project_id: source?.storyboard.project_id || (available.projects.some((project) => project.id === query.get("project")) ? query.get("project")! : available.projects[0]?.id || ""),
-            source_board_id: source?.storyboard.id || "", source_version_id: query.get("version") || source?.versions[0]?.id || "", connection_id: connections.connections.find((service) => service.enabled && service.check_status === "ok")?.id || "" }));
+            source_board_id: source?.storyboard.id || "", source_version_id: query.get("version") || source?.versions[0]?.id || "", connection_id: pickService(connections.connections, defaults.voice_connection) }));
         }
         initialized.current = true;
       }).catch((failure: Error) => { if (!controller.signal.aborted) setResourceError(failure.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -151,7 +154,7 @@ export function VoiceWorkbench() {
       <Field><FieldLabel htmlFor="voice-board">来源分镜</FieldLabel><Select value={form.source_board_id} disabled={working || loading || !boards.length} onValueChange={(value) => change("source_board_id", value)}><SelectTrigger id="voice-board"><SelectValue placeholder="选择已保存的分镜" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{boards.map((board) => <SelectItem key={board.id} value={board.id}>{board.title}</SelectItem>)}</SelectGroup></SelectContent></Select>{!loading && !boards.length && <FieldDescription><a href={"/storyboards?project=" + form.project_id}>先生成并保存一版分镜</a></FieldDescription>}</Field>
       <Field><FieldLabel htmlFor="voice-source-version">分镜版本</FieldLabel><Select value={form.source_version_id} disabled={working || sourceLoading || !versions.length} onValueChange={(value) => change("source_version_id", value)}><SelectTrigger id="voice-source-version"><SelectValue placeholder="选择保存版本" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{versions.map((version, index) => <SelectItem key={version.id} value={version.id}>版本 {versions.length - index} · {new Date(version.created_at).toLocaleString("zh-CN")}</SelectItem>)}</SelectGroup></SelectContent></Select>{selected && <FieldDescription>本版标题：{selected.title}</FieldDescription>}</Field>
       {sourceError && <p className="storyboard-duration-error" role="alert">{sourceError}</p>}
-      <Field><FieldLabel htmlFor="voice-service">语音模型服务</FieldLabel><Select value={form.connection_id} disabled={working || !usable.length} onValueChange={(value) => change("connection_id", value)}><SelectTrigger id="voice-service"><SelectValue placeholder="选择测试通过的语音模型" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{usable.map((service) => <SelectItem key={service.id} value={service.id}>{service.name} · {service.model}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription><a href="/connections">{usable.length ? "管理模型服务" : "先添加并测试语音模型服务"}</a>。服务须支持 WAV 语音合成，文本模型不能代替语音模型。</FieldDescription></Field>
+      <Field><FieldLabel htmlFor="voice-service">语音模型服务</FieldLabel><Select value={form.connection_id} disabled={working || !usable.length} onValueChange={(value) => change("connection_id", value)}><SelectTrigger id="voice-service"><SelectValue placeholder="选择测试通过的语音模型" /></SelectTrigger><SelectContent position="popper"><SelectGroup>{usable.map((service) => <SelectItem key={service.id} value={service.id}>{service.name} · {service.model}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription><a href="/settings/models">{usable.length ? "管理模型服务" : "先添加并测试语音模型服务"}</a>。服务须支持 WAV 语音合成，文本模型不能代替语音模型。</FieldDescription></Field>
       <Field><FieldLabel htmlFor="voice-id">默认音色 ID</FieldLabel><Input id="voice-id" required maxLength={160} value={form.voice} onChange={(event) => change("voice", event.target.value)} placeholder="填写语音服务提供的音色 ID" /></Field>
       <FieldGroup className="script-price-fields"><Field><FieldLabel htmlFor="voice-speed">默认语速</FieldLabel><Input id="voice-speed" type="number" required min={0.25} max={4} step="any" value={form.speed} onChange={(event) => change("speed", event.target.value)} /></Field><Field><FieldLabel htmlFor="voice-price">每百万字符单价（元）</FieldLabel><Input id="voice-price" required inputMode="decimal" value={form.price} onChange={(event) => change("price", event.target.value)} placeholder="供应商字符单价" /></Field></FieldGroup>
       <p className="script-field-note">按所选文字字符数估算，免费本地服务可明确填 0。此口径适用于按字符计价的服务，按 token 或时长计费的服务暂不适用。</p>

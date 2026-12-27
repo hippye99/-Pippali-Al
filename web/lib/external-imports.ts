@@ -55,12 +55,12 @@ export async function importExternal(body:Record<string,unknown>){
   const previous=()=>db().prepare("SELECT id,request_hash FROM external_imports WHERE request_key=?").get(key);
   const reuse=(row:NonNullable<ReturnType<typeof previous>>)=>{if(row.request_hash!==fingerprint)throw new RequestError("请求编号已用于不同的导入内容，请使用新编号",409);return importReceipt(row.id as string);};
   const existing=previous();if(existing)return reuse(existing);
-  await mkdir(join(dataDir,'assets'),{recursive:true});const staging=await mkdtemp(join(dataDir,'.external-import-'));let moved:string|null=null,committed=false;
+  await mkdir(join(dataDir(),'assets'),{recursive:true});const staging=await mkdtemp(join(dataDir(),'.external-import-'));let moved:string|null=null,committed=false;
   try{await writeFile(join(staging,'input'),buffer);const connection=db();connection.exec('BEGIN IMMEDIATE');try{
     const duplicate=previous();if(duplicate){const result=reuse(duplicate);connection.exec('COMMIT');return result;}
     requireProject(project?.id,script?'video':undefined);const now=Date.now(),id=uuid(),old=connection.prepare("SELECT id FROM media_assets WHERE sha256=?").get(digest),assetId=old?.id as string||uuid();
     if(old)connection.prepare("UPDATE media_assets SET deleted_at=NULL WHERE id=?").run(assetId);
-    else{moved=join(dataDir,'assets',assetId+'.'+input.extension);renameSync(join(staging,'input'),moved);connection.prepare("INSERT INTO media_assets (id,name,kind,mime,extension,sha256,bytes,category,tags,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(assetId,input.name,input.kind,input.mime,input.extension,digest,buffer.length,values.category,JSON.stringify(values.tags),now);}
+    else{moved=join(dataDir(),'assets',assetId+'.'+input.extension);renameSync(join(staging,'input'),moved);connection.prepare("INSERT INTO media_assets (id,name,kind,mime,extension,sha256,bytes,category,tags,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(assetId,input.name,input.kind,input.mime,input.extension,digest,buffer.length,values.category,JSON.stringify(values.tags),now);}
     if(project)linkProjectAssets(project.id,[assetId]);let scriptId:string|null=null,versionId:string|null=null;
     if(script){scriptId=uuid();versionId=uuid();const settings={project_id:project!.id,connection_id:'',topic:title as string,duration_seconds:duration as number,style:'外部创作',audience:'',input_price_cents:0,output_price_cents:0,max_tokens:2048};
       connection.prepare("INSERT INTO script_jobs (id,project_id,connection_id,connection_version,service_name,model,settings,request_json,request_key,request_hash,input_budget,estimated_cents,created_at,kind,state,draft_markdown,title,current_version_id,finished_at,origin) VALUES (?,?,'',0,'外部剧本导入','external-import',?,'{}',?,?,0,0,?,'script','ready',?,?,?,?, 'external')").run(scriptId,project!.id,JSON.stringify(settings),'external:'+key,fingerprint,now,body.content as string,(title as string).trim(),versionId,now);

@@ -1,6 +1,6 @@
 import {linkCanvasProduction,productionHashPart} from "./canvas-production-links";
 import { createHash, randomUUID } from "node:crypto";
-import { connectionToken, getConnection } from "./connections";
+import { modelAccess, recordUse, refundUse, startUse, textModel } from "./included-model";
 import { requireProject } from "./projects";
 import { db, idPattern, RequestError } from "./runs";
 import type { ScriptContent, ScriptJob, ScriptSettings, ScriptState, ScriptVersion } from "./script-types";
@@ -19,7 +19,7 @@ const MAX_RESPONSE = 1_000_000;
 
 function recoverExpired() {
   db().prepare("UPDATE script_jobs SET state='expired' WHERE state='quoted' AND created_at<?").run(Date.now() - 30 * 60_000);
-  db().prepare(`UPDATE script_jobs SET state='uncertain',finished_at=?,error=? WHERE state='generating' AND kind NOT IN ('voice','shot') AND approved_at<?`)
+  db().prepare(`UPDATE script_jobs SET state='uncertain',finished_at=?,error=?,actual_cents=CASE WHEN connection_id='included' THEN 0 ELSE actual_cents END WHERE state='generating' AND kind NOT IN ('voice','shot') AND approved_at<?`)
     .run(Date.now(), "生成连接已中断，结果与费用尚未确认。请先核对供应商记录，不会自动重试。", Date.now() - 120_000);
 }
 
@@ -81,10 +81,12 @@ function shortText(value: unknown, label: string, maximum: number, required = tr
 function settingsFrom(body: Record<string, unknown>, kind: CreativeKind = "script"): ScriptSettings {
   const project = requireProject(body.project_id, "video");
   if (!project) throw new RequestError("请选择视频或综合项目");
-  const service = getConnection(body.connection_id);
+  const service = textModel(body.connection_id);
   if (!service || service.kind !== "api_key" || !service.enabled || service.check_status !== "ok") {
     throw new RequestError("请选择已启用且测试通过的 API 模型服务");
   }
+  // 套餐自带的模型按次数算，不按单价
+  if (service.uses) body = { ...body, input_price_cents: 0, output_price_cents: 0 };
   for (const name of ["input_price_cents", "output_price_cents"]) {
     if (!Number.isSafeInteger(body[name]) || Number(body[name]) < 0 || Number(body[name]) > 100_000_000) throw new RequestError("请填写有效的模型单价，单位为元 / 百万 token，最多两位小数");
   }
@@ -149,7 +151,7 @@ function createCreativeQuote(body: Record<string, unknown>, kind: CreativeKind) 
       if (previous.kind !== kind || previous.request_hash !== hash) throw new RequestError("提交内容已变化，请重新获取报价", 409);
       connection.exec("COMMIT"); return publicJob(previous, true);
     }
-    const service = getConnection(settings.connection_id)!;
+    const service = textModel(settings.connection_id)!;
     const prompt = source ? storyboardMessages(settings as StoryboardSettings, source) : messages(settings);
     const inputBudget = Buffer.byteLength(JSON.stringify(prompt), "utf8") + 1024;
     const estimate = Math.ceil((inputBudget * settings.input_price_cents + settings.max_tokens * settings.output_price_cents) / 1_000_000);
@@ -213,7 +215,7 @@ async function generateCreative(id: string, kind: CreativeKind) {
   const noun = kind === "storyboard" ? "分镜" : "剧本";
   recoverExpired();
   const connection = db(); connection.exec("BEGIN IMMEDIATE");
-  let row: StoredJob; let token: string; let address: string;
+  let row: StoredJob; let token: string; let address: string; let use: string | null = null;
   try {
     row = storedJob(id, kind);
     if (row.state !== "quoted") { connection.exec("COMMIT"); return creativeDetail(id, kind); }
@@ -223,14 +225,14 @@ async function generateCreative(id: string, kind: CreativeKind) {
       const currentSource = sourceVersion({ project_id: row.project_id, source_script_id: snapshot.script_id, source_version_id: snapshot.version_id });
       if (currentSource.sha256 !== snapshot.sha256) throw new RequestError("来源剧本版本已变化，请重新报价", 409);
     }
-    const service = getConnection(row.connection_id);
+    const service = textModel(row.connection_id);
     if (!service || !service.enabled || service.kind !== "api_key" || service.updated_at !== row.connection_version || service.check_status !== "ok") {
       throw new RequestError("服务配置或测试状态已变化，请检查连接后重新报价", 409);
     }
-    token = connectionToken(service.id); address = service.base_url;
+    ({ token, address } = modelAccess(service)); if (service.uses) use = startUse(kind === "storyboard" ? "storyboard" : "script");
     connection.prepare("UPDATE script_jobs SET state='generating',approved_at=? WHERE id=? AND state='quoted'").run(Date.now(), id);
     connection.exec("COMMIT");
-  } catch (error) { if (connection.isTransaction) connection.exec("ROLLBACK"); throw error; }
+  } catch (error) { if (connection.isTransaction) connection.exec("ROLLBACK"); if (use) refundUse(use); throw error; }
 
   let state: ScriptState = "ready"; let error: string | null = null;
   let result: ScriptContent | StoryboardContent | null = null; let promptTokens: number | null = null; let completionTokens: number | null = null;
@@ -256,6 +258,12 @@ async function generateCreative(id: string, kind: CreativeKind) {
   } catch (failure) {
     state = failure instanceof ProviderError ? failure.state : "uncertain";
     error = failure instanceof ProviderError ? failure.message : "服务响应中断或超时，结果与费用尚未确认。请先核对供应商记录，不会自动重试。";
+  }
+  if (use) {
+    if (promptTokens != null || state === "ready") recordUse(use, promptTokens, completionTokens);
+    else { refundUse(use); state = "failed"; error = "套餐自带的模型这次没有完成，没有扣次数。请稍后重新生成。"; }
+    error = error?.replace(/本轮可能已计费，不会自动重试。/, "这次已算 1 次，不会自动重试。") ?? null;
+    connection.prepare("UPDATE script_jobs SET actual_cents=0,settlement_note='套餐自带，不另外收费' WHERE id=? AND state='generating'").run(id);
   }
   const usageEstimate = promptTokens != null && completionTokens != null
     ? Math.ceil((promptTokens * settings.input_price_cents + completionTokens * settings.output_price_cents) / 1_000_000) : null;

@@ -6,10 +6,10 @@ export const kindLabels = { video: "视频", image: "图片", audio: "音频", d
 export function fileSize(bytes: number) {
   return bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + " KB" : (bytes / 1024 / 1024).toFixed(2) + " MB";
 }
-export function AssetPicker({ label, kinds, selected, onChange, multiple = true, disabled = false, projectId }: {
-  label: string; kinds: AssetKind[]; selected: Asset[]; onChange: (value: Asset[]) => void; multiple?: boolean; disabled?: boolean; projectId?: string;
+export function AssetPicker({ label, kinds, selected, onChange, multiple = true, disabled = false, projectId, defaultOpen = false }: {
+  label: string; kinds: AssetKind[]; selected: Asset[]; onChange: (value: Asset[]) => void; multiple?: boolean; disabled?: boolean; projectId?: string; defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [search, setSearch] = useState("");
   const [data, setData] = useState<AssetList | null>(null);
   const [error, setError] = useState("");

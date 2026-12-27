@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {db,idPattern,RequestError} from './runs';
 import {requireProject} from './projects';
 import {findAsset} from './assets';
+import type {BoardThumbnail,ProjectCover} from './studio-types';
 import {canvasModules,validateCanvasGraph,referenceKey,emptyCanvas,type CanvasKind,type CanvasReference,type CanvasResource,type CanvasGraph} from './canvas-graph';
 const uuid=()=>randomUUID().replaceAll('-',''),hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function identifier(value:unknown){if(typeof value!=='string'||!idPattern.test(value))throw new RequestError('画板或版本编号无效');return value;}
@@ -30,7 +31,21 @@ export function canvasDetail(id:string,versionId?:string|null){
 }
 export function deleteCanvas(id:string){const canvas=findCanvas(id);db().prepare('UPDATE canvases SET deleted_at=? WHERE id=? AND deleted_at IS NULL').run(Date.now(),canvas.id);return {id:canvas.id as string,title:canvas.title as string};}
 export function restoreCanvas(id:string){const row=db().prepare('SELECT id FROM canvases WHERE id=? AND deleted_at IS NOT NULL').get(identifier(id));if(!row)throw new RequestError('找不到要恢复的画板',404);db().prepare('UPDATE canvases SET deleted_at=NULL WHERE id=?').run(row.id);return canvasDetail(row.id as string);}
-export function listRecentCanvases(){return db().prepare('SELECT c.id,c.title,c.project_id,p.name AS project_name,c.current_version_id,c.updated_at FROM canvases c JOIN projects p ON p.id=c.project_id WHERE c.deleted_at IS NULL ORDER BY c.updated_at DESC,c.id DESC LIMIT 30').all();}
+export function boardThumbnail(graph:unknown):BoardThumbnail{
+ if(typeof graph!=='string')return {nodes:[],edges:[]};
+ const value=JSON.parse(graph) as CanvasGraph,nodes=value.nodes.slice(0,40),index=new Map(nodes.map((node,i)=>[node.id,i]));
+ return {nodes:nodes.map(node=>({x:Math.round(node.position.x),y:Math.round(node.position.y),kind:node.kind,...(node.kind==='image'&&node.data.reference?.kind==='asset'?{asset_id:node.data.reference.id}:{})})),
+  edges:value.edges.flatMap(edge=>index.has(edge.source)&&index.has(edge.target)?[[index.get(edge.source)!,index.get(edge.target)!] as [number,number]]:[])};
+}
+const graphColumn='CASE WHEN c.draft_graph IS NOT NULL AND c.draft_base_version_id IS c.current_version_id THEN c.draft_graph ELSE (SELECT v.graph FROM canvas_versions v WHERE v.id=c.current_version_id) END AS graph';
+function withThumbnail({graph,...row}:Record<string,unknown>){return {...row,thumbnail:boardThumbnail(graph)};}
+export function listRecentCanvases(limit=30,thumbnails=false){const rows=db().prepare(`SELECT c.id,c.title,c.project_id,p.name AS project_name,c.current_version_id,c.updated_at${thumbnails?','+graphColumn:''} FROM canvases c JOIN projects p ON p.id=c.project_id WHERE c.deleted_at IS NULL ORDER BY c.updated_at DESC,c.id DESC LIMIT ?`).all(limit);return thumbnails?rows.map(withThumbnail):rows;}
+export function projectCover(projectId:string):ProjectCover{
+ const asset=db().prepare("SELECT a.id,a.kind FROM project_assets p JOIN media_assets a ON a.id=p.asset_id WHERE p.project_id=? AND a.deleted_at IS NULL AND a.kind IN ('image','video') ORDER BY (a.kind='image') DESC,p.created_at DESC,a.id DESC LIMIT 1").get(projectId);
+ if(asset)return {asset:{id:asset.id as string,kind:asset.kind as 'image'|'video'},thumbnail:null};
+ const board=db().prepare(`SELECT ${graphColumn} FROM canvases c WHERE c.project_id=? AND c.deleted_at IS NULL ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`).get(projectId),thumbnail=board?boardThumbnail(board.graph):null;
+ return {asset:null,thumbnail:thumbnail?.nodes.length?thumbnail:null};
+}
 export function saveCanvasDraft(id:string,body:Record<string,unknown>){
  if(!body||typeof body!=='object'||Array.isArray(body))throw new RequestError('画板草稿格式无效');
  const name=title(body.title),base=body.base_version_id===null?null:identifier(body.base_version_id);let graph:CanvasGraph;try{graph=validateCanvasGraph(body.graph);}catch(error){throw new RequestError((error as Error).message);}
@@ -39,7 +54,7 @@ export function saveCanvasDraft(id:string,body:Record<string,unknown>){
   const now=Math.max(Date.now(),Number(canvas.updated_at)+1);connection.prepare('UPDATE canvases SET title=?,draft_graph=?,draft_title=?,draft_base_version_id=?,draft_updated_at=?,updated_at=? WHERE id=?').run(name,JSON.stringify(graph),name,base,now,now,id);connection.exec('COMMIT');return {id,title:name,updated_at:now};
  }catch(error){if(connection.isTransaction)connection.exec('ROLLBACK');throw error;}
 }
-export function listCanvases(projectId:string){requireProject(identifier(projectId));return db().prepare('SELECT id,title,current_version_id,updated_at FROM canvases WHERE project_id=? AND deleted_at IS NULL ORDER BY updated_at DESC,id DESC LIMIT 30').all(projectId);}
+export function listCanvases(projectId:string,thumbnails=false){requireProject(identifier(projectId));const rows=db().prepare(`SELECT c.id,c.title,c.current_version_id,c.updated_at${thumbnails?','+graphColumn:''} FROM canvases c WHERE c.project_id=? AND c.deleted_at IS NULL ORDER BY c.updated_at DESC,c.id DESC LIMIT 30`).all(projectId);return thumbnails?rows.map(withThumbnail):rows;}
 export function createCanvas(body:Record<string,unknown>){
  if(!body||typeof body!=='object'||Array.isArray(body))throw new RequestError('画板信息格式无效');
  const project=requireProject(identifier(body.project_id))!,name=title(body.title),key=identifier(body.request_key),digest=hash({project:project.id,title:name}),connection=db();connection.exec('BEGIN IMMEDIATE');

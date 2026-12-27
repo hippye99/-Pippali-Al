@@ -23,7 +23,7 @@ export async function createAssemblyBatch(body:Record<string,unknown>){
   const drafts=body.draft_ids.map(id=>assemblyDetail(id));if(drafts.some(draft=>draft.project_id!==project.id))throw new RequestError("所有组装草稿须属于同一个项目",409);
   let bytes=0;const groups:({draft:AssemblyDraft;id:string;draftId:string}&Awaited<ReturnType<typeof prepareAssembly>>)[]=[];
   for(const draft of drafts){const prepared=await prepareAssembly(draft);bytes+=prepared.sources.reduce((sum,input)=>sum+input.buffer.length,0);if(bytes>128*1024*1024)throw new RequestError("本批复制输入总量不能超过 128 MB，请拆成较小批次",413);groups.push({draft,...prepared,id:uuid(),draftId:uuid()});}
-  const id=uuid(),flow=resolveFlow("ollie_local"),staging=await mkdtemp(join(dataDir,".assembly-batch-")),moved:string[]=[];let committed=false;
+  const id=uuid(),flow=resolveFlow("ollie_local"),staging=await mkdtemp(join(dataDir(),".assembly-batch-")),moved:string[]=[];let committed=false;
   try{
     for(const group of groups){const folder=join(staging,group.id,"media");await mkdir(folder,{recursive:true});const files=[];
       for(const [index,input]of group.sources.entries()){const stored="asset_"+index+"."+input.extension;await writeFile(join(folder,stored),input.buffer);files.push({name:input.name,stored,kind:input.kind,sha256:hash(input.buffer)});}
@@ -35,7 +35,7 @@ export async function createAssemblyBatch(body:Record<string,unknown>){
       for(const group of groups)for(const asset of group.draft.assets){const found=findAsset(asset.asset_id);if(!found||found.sha256!==asset.sha256||found.bytes!==asset.bytes)throw new RequestError("来源素材已变化，请刷新草稿",409);}
       connection.prepare("INSERT INTO batches (id,name,project_id,project_snapshot,flow_snapshot,created_at,item_count,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)").run(id,name,current.id,JSON.stringify({id:current.id,name:current.name,kind:current.kind}),JSON.stringify(flow),now,groups.length,key,fingerprint);
       for(const [index,group]of groups.entries()){
-        renameSync(join(staging,group.id),join(dataDir,group.id));moved.push(group.id);
+        renameSync(join(staging,group.id),join(dataDir(),group.id));moved.push(group.id);
         connection.prepare("INSERT INTO runs (id,source_name,state,action,blend,queued_at,history_imported,workflow_kind,project_id) VALUES (?,?,'awaiting_cost_approval','review',0,?,1,'video',?)").run(group.id,group.draft.title,now,current.id);
         linkSources(group.id,group.sources);connection.prepare("INSERT INTO batch_items (batch_id,run_id,position,asset_id,source_name) VALUES (?,?,?,?,?)").run(id,group.id,index+1,group.sources.find(input=>input.kind==="video")!.assetId!,group.draft.title);
         const {id:_id,project_id:_project,title,created_at:_created,run_id:_run,parent_draft_id:_parent,...plan}=group.draft;
@@ -44,5 +44,5 @@ export async function createAssemblyBatch(body:Record<string,unknown>){
       addRound(id,"initial","组装草稿独立快照 · 逐份检查时间线后确认",key,fingerprint,groups.map(group=>findRun(group.id)!),run=>({...flow,params:{...flow.params,timeline:groups.find(group=>group.id===run.id)!.timeline}}),()=>({start:null,end:null,blend:0}),()=>null);
       recordBatchEvent(id,"created",{count:groups.length,kind:"assembly",draft_ids:drafts.map(draft=>draft.id)});connection.exec("COMMIT");committed=true;return {id};
     }catch(error){if(connection.isTransaction)connection.exec("ROLLBACK");throw error;}
-  }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const runId of moved)await rm(join(dataDir,runId),{recursive:true,force:true});}
+  }finally{await rm(staging,{recursive:true,force:true});if(!committed)for(const runId of moved)await rm(join(dataDir(),runId),{recursive:true,force:true});}
 }

@@ -76,7 +76,7 @@ export function proposeQuote(run: Run, options: {
     if ((selected.kind || "game_frames") !== current.workflow_kind) throw new RequestError("流程类型与任务不一致");
     if (current.workflow_kind === "video") {
       if (options.mode !== "local") throw new RequestError("视频成片使用本地零元处理");
-      const manifest = JSON.parse(readFileSync(join(dataDir, run.id, "media", "manifest.json"), "utf8"));
+      const manifest = JSON.parse(readFileSync(join(dataDir(), run.id, "media", "manifest.json"), "utf8"));
       validateTimeline(selected.params.timeline, manifest.files);
       if (["render", "review"].includes(rerun) && current.flow_snapshot &&
           JSON.stringify(selected.params.timeline) !== JSON.stringify(JSON.parse(current.flow_snapshot).params.timeline)) {
@@ -88,7 +88,7 @@ export function proposeQuote(run: Run, options: {
       in_frame: options.start, out_frame: options.end, blend: options.blend, billing_mode: options.mode,
     } });
     if (run.input_kind === "image" && options.mode !== "comfyui" &&
-        !existsSync(join(dataDir, run.id, "原始视频", "source.mp4"))) {
+        !existsSync(join(dataDir(), run.id, "原始视频", "source.mp4"))) {
       throw new RequestError("请先通过生成连接取得视频，再复用视频处理");
     }
     const service = options.mode === "comfyui" ? getConnection(options.connectionId) : undefined;

@@ -31,7 +31,7 @@ function publicShot(value:Record<string,unknown>):ShotJob{
     remote_id:remote?.remote_id||null,remote_status:remote?.remote_status||"",published_asset_id:db().prepare("SELECT asset_id FROM shot_asset_links WHERE shot_job_id=?").get(value.id as string)?.asset_id||null} as ShotJob;
 }
 export function shotDetail(id:string){recover();return publicShot(row(id));}
-export function shotPath(id:string,preview=false){return join(dataDir,"shots",identifier(id)+(preview?".preview.mp4":".mp4"));}
+export function shotPath(id:string,preview=false){return join(dataDir(),"shots",identifier(id)+(preview?".preview.mp4":".mp4"));}
 export function listShots(projectId?:string,boardId?:string,versionId?:string){
   recover();if(projectId)requireProject(projectId);const clauses=["kind='shot'"];const args:string[]=[];
   if(projectId){clauses.push("project_id=?");args.push(projectId);}if(boardId){clauses.push("json_extract(source_snapshot,'$.board_id')=?");args.push(identifier(boardId));}

@@ -97,9 +97,9 @@ export async function prepareAssembly(draft:AssemblyDraft){
 export async function createAssemblyRun(id:string){
   const draft=assemblyDetail(id);if(draft.run_id){const existing=findRun(draft.run_id);if(!existing)throw new RequestError("草稿关联的成片记录缺失",409);return publicRun(existing);}
   const {timeline,sources}=await prepareAssembly(draft);
-  const runId=hash("assembly:"+id).slice(0,32),folder=join(dataDir,runId,"media");await mkdir(folder,{recursive:true});const files=[];
+  const runId=hash("assembly:"+id).slice(0,32),folder=join(dataDir(),runId,"media");await mkdir(folder,{recursive:true});const files=[];
   for(const [index,source]of sources.entries()){const stored="asset_"+index+"."+source.extension;await atomicWrite(join(folder,stored),source.buffer);files.push({name:source.name,stored,kind:source.kind,sha256:hash(source.buffer)});}
-  await atomicWrite(join(folder,"manifest.json"),JSON.stringify({files}));await atomicWrite(join(dataDir,runId,"assembly-source.json"),JSON.stringify({draft_id:draft.id,source:draft.source,selections:draft.selections,assets:draft.assets}));
+  await atomicWrite(join(folder,"manifest.json"),JSON.stringify({files}));await atomicWrite(join(dataDir(),runId,"assembly-source.json"),JSON.stringify({draft_id:draft.id,source:draft.source,selections:draft.selections,assets:draft.assets}));
   const connection=db();connection.exec("BEGIN IMMEDIATE");try{
     const current=assemblyDetail(id);if(current.run_id){connection.exec("COMMIT");return publicRun(findRun(current.run_id)!);}requireProject(draft.project_id,"video");for(const asset of draft.assets)selectedAsset(asset.asset_id,asset.sha256,asset.kind);
     connection.prepare("INSERT INTO runs (id,source_name,state,action,blend,queued_at,history_imported,workflow_kind,project_id) VALUES (?,?,'awaiting_cost_approval','review',0,?,1,'video',?)").run(runId,draft.title,Date.now(),draft.project_id);linkSources(runId,sources);const flow=resolveFlow("ollie_local");proposeQuote(findRun(runId)!,{start:null,end:null,blend:0,reason:"",mode:"local",flow:{...flow,params:{...flow.params,timeline}}},false);

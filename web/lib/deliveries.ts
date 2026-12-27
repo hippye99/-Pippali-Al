@@ -15,7 +15,7 @@ export function publicDelivery(row: Record<string, unknown>): ProjectDelivery {
   const { request_key: _key, request_hash: _hash, snapshot: _snapshot, manifest: _manifest, ...values } = row;
   return values as ProjectDelivery;
 }
-export function deliveryFolder(projectId: string, id: string) { return join(dataDir, "project_deliveries", projectId, id); }
+export function deliveryFolder(projectId: string, id: string) { return join(dataDir(), "project_deliveries", projectId, id); }
 export function createDelivery(projectId: string, value: unknown) {
   const body = value as { name: string; notes: string; request_key: string; parent_delivery_id?: string | null; parent_review_version?: number; items: { run_id: string; revision: string }[] };
   if (!body || typeof body.name !== "string" || !body.name.trim() || body.name.length > 80 ||
@@ -46,7 +46,7 @@ export function createDelivery(projectId: string, value: unknown) {
       let parameters: unknown;
       if (run.workflow_kind === "video") {
         try {
-          const draft = JSON.parse(readFileSync(join(dataDir, selected.run_id, "reviews", selected.revision, "draft.json"), "utf8"));
+          const draft = JSON.parse(readFileSync(join(dataDir(), selected.run_id, "reviews", selected.revision, "draft.json"), "utf8"));
           parameters = { timeline: draft.flow.params.timeline };
         } catch { throw new RequestError("所选视频版本的时间线记录缺失，请检查版本文件", 409); }
       } else parameters = { in_frame: result.in_frame, out_frame: result.out_frame, blend: version.blend };

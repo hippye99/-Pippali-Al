@@ -8,6 +8,6 @@ export type AssetUsage = {
   run_id: string; source_name: string; state: string; workflow_kind: string;
   versions: { revision: string; created_at: number; approved_at: number | null }[];
 };
-export type AssetList = { assets: Asset[]; total: number; next_cursor: string | null; categories: string[] };
+export type AssetList = { assets: Asset[]; total: number; next_cursor: string | null; categories: string[]; counts: Partial<Record<AssetKind | "trash", number>> };
 export type VoiceAssetUsage = { voice_job_id: string; project_id: string; source_board_id: string; source_version_id: string; shot_number: number; role: "narration" | "dialogue"; title: string };
 export type ShotAssetUsage = {shot_job_id:string;project_id:string;source_board_id:string;source_version_id:string;shot_number:number;title:string};

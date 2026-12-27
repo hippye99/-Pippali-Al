@@ -35,7 +35,7 @@ function publicVoice(value: Record<string, unknown>): VoiceJob {
     published_asset_id: db().prepare("SELECT asset_id FROM voice_asset_links WHERE voice_job_id=?").get(value.id as string)?.asset_id || null } as VoiceJob;
 }
 export function voiceDetail(id: string) { recover(); return publicVoice(row(id)); }
-export function voicePath(id: string) { return join(dataDir, "voices", identifier(id) + ".wav"); }
+export function voicePath(id: string) { return join(dataDir(), "voices", identifier(id) + ".wav"); }
 export function listVoices(projectId?: string, boardId?: string, versionId?: string) {
   recover(); if (projectId) requireProject(projectId);
   const clauses = ["kind='voice'"]; const args: string[] = [];
@@ -62,7 +62,7 @@ export function voiceBatchDetail(id: string): VoiceBatch {
 export function createVoiceBatch(body: Record<string, unknown>) {
   const project = requireProject(body.project_id, "video"); if (!project) throw new RequestError("请选择视频或综合项目");
   const service = getConnection(body.connection_id);
-  if (!service || service.kind !== "api_key" || !service.enabled || service.check_status !== "ok") throw new RequestError("请选择启用且测试通过的语音模型服务");
+  if (!service || service.kind !== "voice" || !service.enabled || service.check_status !== "ok") throw new RequestError("请选择启用且测试通过的语音模型服务");
   const source = sourceVersion(project.id, body.source_board_id, body.source_version_id);
   if (!Number.isSafeInteger(body.price_cents_per_million_characters) || Number(body.price_cents_per_million_characters) < 0 || Number(body.price_cents_per_million_characters) > 100000000) throw new RequestError("请明确填写字符计价单价，最多两位小数");
   if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 48) throw new RequestError("每组请选择 1–48 条配音文字");
@@ -111,7 +111,7 @@ export function confirmVoiceBatch(id: string) {
     for (const job of batch.jobs) {
       if (job.state !== "quoted" || job.approved_at != null) throw new RequestError("报价已变化或过期，请重新获取本组报价", 409);
       requireProject(job.project_id, "video"); const current = row(job.id); const service = getConnection(job.connection_id);
-      if (!service || service.kind !== "api_key" || !service.enabled || service.check_status !== "ok" || service.updated_at !== current.connection_version) throw new RequestError("语音服务已变化，请检查连接后重新报价", 409);
+      if (!service || service.kind !== "voice" || !service.enabled || service.check_status !== "ok" || service.updated_at !== current.connection_version) throw new RequestError("语音服务已变化，请检查连接后重新报价", 409);
       if (sourceVersion(job.project_id, job.source.board_id, job.source.version_id).digest !== job.source.sha256) throw new RequestError("来源分镜已变化，请重新报价", 409);
     }
     for (const job of batch.jobs) connection.prepare("UPDATE script_jobs SET state='queued',approved_at=? WHERE id=? AND state='quoted'").run(Date.now(), job.id);

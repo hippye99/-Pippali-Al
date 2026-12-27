@@ -1,3 +1,4 @@
+import { requireSpace } from "../../../lib/studios";
 import { assetCounts, metadata, publicAsset, saveSource, uploadedSource } from "../../../lib/assets";
 import { checkOrigin, db, handle, RequestError } from "../../../lib/runs";
 import { linkProjectAssets, requireProject } from "../../../lib/projects";
@@ -33,6 +34,7 @@ export function GET(request: Request) {
     return Response.json({ assets: page.map(publicAsset), total,
       next_cursor: rows.length > 24 && last ? last.created_at + ":" + last.id : null,
       categories: db().prepare("SELECT DISTINCT category FROM media_assets WHERE deleted_at IS NULL ORDER BY category").all().map((row) => row.category),
+      counts: Object.fromEntries(db().prepare("SELECT CASE WHEN deleted_at IS NULL THEN kind ELSE 'trash' END AS state, COUNT(*) AS count FROM media_assets GROUP BY 1").all().map((row) => [row.state, row.count])),
     }, { headers: { "Cache-Control": "no-store" } });
   });
 }
@@ -42,6 +44,7 @@ export function POST(request: Request) {
     checkOrigin(request);
     const length = Number(request.headers.get("content-length"));
     if (!length || length > 128 * 1024 * 1024 + 65536) throw new RequestError("每批素材不能超过 128 MB", 413);
+    await requireSpace(length);
     const form = await request.formData(); const files = form.getAll("files");
     const project = requireProject(form.get("project_id"));
     if (!files.length || files.length > 24) throw new RequestError("每批请选择 1–24 个素材");

@@ -51,12 +51,14 @@ test('speech queue, immutable takes and asset publication', { timeout: 90000 }, 
   database = new DatabaseSync(join(directory, 'runs.sqlite'));
   const project = (await api('/api/projects', 'POST', { name: '配音验收项目', kind: 'video', description: '' })).body;
   const other = (await api('/api/projects', 'POST', { name: '其他项目', kind: 'video', description: '' })).body;
-  let service = (await api('/api/connections', 'POST', { kind: 'api_key', name: '语音模型', base_url: 'http://127.0.0.1:' + upstream.address().port + '/v1', model: 'model-a', api_key: token })).body;
+  const writer = (await api('/api/connections', 'POST', { kind: 'api_key', name: '文本模型', base_url: 'http://127.0.0.1:' + upstream.address().port + '/v1', model: 'model-a', api_key: token })).body;
+  await api('/api/connections/' + writer.id + '/check', 'POST');
+  let service = (await api('/api/connections', 'POST', { kind: 'voice', name: '语音模型', base_url: 'http://127.0.0.1:' + upstream.address().port + '/v1', model: 'model-a', api_key: token })).body;
   service = (await api('/api/connections/' + service.id + '/check', 'POST')).body.connection;
-  const script = (await api('/api/scripts', 'POST', { project_id: project.id, connection_id: service.id, topic: '小狗出门', duration_seconds: 30, style: '自然', audience: '', input_price_cents: 0, output_price_cents: 0, max_tokens: 2048, request_key: key() })).body.script;
+  const script = (await api('/api/scripts', 'POST', { project_id: project.id, connection_id: writer.id, topic: '小狗出门', duration_seconds: 30, style: '自然', audience: '', input_price_cents: 0, output_price_cents: 0, max_tokens: 2048, request_key: key() })).body.script;
   const scriptResult = (await api('/api/scripts/' + script.id + '/generate', 'POST')).body.script;
   const scriptVersion = (await api('/api/scripts/' + script.id, 'PATCH', { title: '剧本', content: scriptResult.draft_markdown, base_version_id: null, request_key: key() })).body.versions[0];
-  const board = (await api('/api/storyboards', 'POST', { project_id: project.id, connection_id: service.id, source_script_id: script.id, source_version_id: scriptVersion.id, shot_count: 2, style: '水彩', input_price_cents: 0, output_price_cents: 0, max_tokens: 4096, request_key: key() })).body.storyboard;
+  const board = (await api('/api/storyboards', 'POST', { project_id: project.id, connection_id: writer.id, source_script_id: script.id, source_version_id: scriptVersion.id, shot_count: 2, style: '水彩', input_price_cents: 0, output_price_cents: 0, max_tokens: 4096, request_key: key() })).body.storyboard;
   const boardResult = (await api('/api/storyboards/' + board.id + '/generate', 'POST')).body.storyboard;
   let sourceVersion;
   const payload = () => ({ project_id: project.id, connection_id: service.id, source_board_id: board.id, source_version_id: sourceVersion?.id || 'f'.repeat(32), voice: 'voice-a', speed: 1, price_cents_per_million_characters: 1000000, request_key: key(), lines: [{ shot_number: 1, role: 'narration', text: '你好🙂' }, { shot_number: 1, role: 'dialogue', text: '你好，小猫' }, { shot_number: 2, role: 'dialogue', text: '我们回家吧' }] });
@@ -65,6 +67,14 @@ test('speech queue, immutable takes and asset publication', { timeout: 90000 }, 
   const privateResponse = (value) => { const text = JSON.stringify(value); assert.ok(!text.includes(token)); assert.ok(!text.includes('encrypted_config')); assert.ok(!text.includes('request_json')); };
   let batch, firstAudio, firstAsset, redo;
 
+  await t.test('language and voice models are separate types', async () => {
+    assert.equal(service.kind, 'voice'); assert.equal(service.check_status, 'ok');
+    const listed = async kind => (await api('/api/connections?kind=' + kind)).body.connections.map(item => item.id); assert.deepEqual(await listed('voice'), [service.id]); assert.deepEqual(await listed('api_key'), [writer.id]);
+    assert.equal((await api('/api/connections/' + service.id, 'PATCH', { ...service, kind: 'api_key', api_key: '' })).status, 400);
+    assert.equal((await api('/api/settings', 'PATCH', { defaults: { voice_connection: writer.id } })).status, 400); assert.equal((await api('/api/settings', 'PATCH', { defaults: { text_connection: service.id } })).status, 400);
+    assert.equal((await api('/api/scripts', 'POST', { project_id: project.id, connection_id: service.id, topic: '小狗出门', duration_seconds: 30, style: '自然', audience: '', input_price_cents: 0, output_price_cents: 0, max_tokens: 2048, request_key: key() })).status, 400);
+    const wrong = (await api('/api/connections', 'POST', { kind: 'voice', name: '写错的', base_url: service.base_url, model: 'nope', api_key: token })).body; assert.equal((await api('/api/connections/' + wrong.id + '/check', 'POST')).status, 422);
+  });
   await t.test('requires saved sources, explicit prices and valid unique speech lanes', async () => {
     assert.equal((await api('/api/voice-batches', 'POST', payload())).status, 404);
     sourceVersion = (await api('/api/storyboards/' + board.id, 'PATCH', { board: boardResult.result, base_version_id: null, request_key: key() })).body.versions[0];
@@ -135,5 +145,21 @@ test('speech queue, immutable takes and asset publication', { timeout: 90000 }, 
     assert.equal((await api('/api/voices?project=' + other.id)).body.voices.length, 0); assert.equal((await api('/api/ledger?project=' + other.id)).body.totals.quote_count, 0);
     const cross = await fetch(base + '/api/voice-batches/' + batch.id + '/confirm', { method: 'POST', headers: { Origin: 'https://untrusted.invalid' } }); assert.equal(cross.status, 403);
     assert.equal(database.prepare('SELECT COUNT(*) AS n FROM runs').get().n, 0);
+  });
+
+  await t.test('voice cards on the board speak connected text and keep the audio as a project asset', async () => {
+    const canvas = (await api('/api/canvases', 'POST', { project_id: project.id, title: '配音画板', request_key: key() })).body.canvas;
+    const count = speech.length;
+    assert.equal((await api('/api/canvases/' + canvas.id + '/voice', 'POST', { connection_id: writer.id, voice: 'voice-a', text: '你好' })).status, 400);
+    assert.equal((await api('/api/canvases/' + canvas.id + '/voice', 'POST', { connection_id: service.id, voice: 'voice-a', text: '### ' })).status, 400);
+    assert.equal((await api('/api/canvases/' + canvas.id + '/voice', 'POST', { connection_id: service.id, voice: 'bad voice', text: '你好' })).status, 400);
+    assert.equal(speech.length, count);
+    const spoken = await api('/api/canvases/' + canvas.id + '/voice', 'POST', { connection_id: service.id, voice: 'voice-a', text: '## 开场\n**青丘之山**，有兽焉。', label: '04 旁白' });
+    assert.equal(spoken.status, 200); assert.equal(speech.length, count + 1);
+    assert.equal(speech.at(-1).body.input, '开场\n青丘之山，有兽焉。'); assert.equal(speech.at(-1).body.voice, 'voice-a'); assert.equal(speech.at(-1).body.model, 'model-a');
+    assert.equal(spoken.body.reference.kind, 'asset'); assert.equal(spoken.body.resource.media_kind, 'audio'); assert.equal(spoken.body.characters, 12);
+    const audio = await fetch(base + spoken.body.resource.preview_url); assert.equal(audio.status, 200); assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString(), 'RIFF');
+    const listed = (await api('/api/canvases/resources?' + new URLSearchParams({ project: project.id, kind: 'audio', q: '' }))).body.resources;
+    assert.ok(listed.some((item) => item.reference.id === spoken.body.reference.id));
   });
 });

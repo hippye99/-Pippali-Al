@@ -1,5 +1,5 @@
 import { db, RequestError } from "./runs";
-import { getConnection } from "./connections";
+import { textModel } from "./included-model";
 import { createScriptQuote, generateScript } from "./scripts";
 
 // One-click generation from a canvas card. It reuses the script pipeline (quote row, ledger, provider checks),
@@ -16,7 +16,7 @@ function text(value: unknown, label: string, maximum: number) {
 export async function generateCanvasScript(canvasId: string, body: Record<string, unknown>) {
   const canvas = db().prepare("SELECT project_id FROM canvases WHERE id=?").get(canvasId);
   if (!canvas) throw new RequestError("画板不存在", 404);
-  const service = getConnection(body.connection_id);
+  const service = textModel(body.connection_id);
   if (!service || service.kind !== "api_key" || !service.enabled || service.check_status !== "ok") throw new RequestError("请先选择一个已启用、测试通过的文本模型");
   const prompt = text(body.prompt, "生成要求", 1000), context = text(body.context, "参考内容", 6000), current = text(body.current, "当前剧本", 6000);
   if (!prompt && !context && !current) throw new RequestError("写一句要求，或者连上一张便签作为参考");
@@ -30,6 +30,6 @@ export async function generateCanvasScript(canvasId: string, body: Record<string
   const priced = service.input_price_cents > 0 || service.output_price_cents > 0;
   return {
     state: script.state, error: script.error, text: script.state === "ready" ? (script as { draft_markdown?: string | null }).draft_markdown || "" : "",
-    cents: priced ? script.usage_estimated_cents ?? script.estimated_cents : null, job_id: script.id,
+    cents: service.uses ? null : priced ? script.usage_estimated_cents ?? script.estimated_cents : null, job_id: script.id,
   };
 }
